@@ -2,7 +2,7 @@
 
 > Keeps your sites in order. Save a server once, then open it as an
 > auto-logging-in **phpMyAdmin** tab, a native **MySQL** or **SQL Server**
-> console, or a
+> console, an **SSH** terminal, or a
 > WinSCP-style **FTP / FTPS / SFTP** pane that can keep a folder deployed on
 > every save - or every git commit.
 
@@ -22,6 +22,7 @@ double-click it to open. What opens depends on the connection type you picked:
 | **MySQL** | A real `mysql>` prompt talking straight to port 3306: ASCII result tables, multi-line statements, history, `\G` vertical output. No phpMyAdmin involved. |
 | **Microsoft SQL Server** | The same console against the server SSMS opens, on 1433 or a named instance. T-SQL as it is actually written: `GO` ends a batch, `[brackets]` quote an identifier, `#temp` is a table. Windows Authentication, named instances and driver 18's encryption settings are all on the form. |
 | **SFTP / FTP / FTPS** | A dual-pane file manager - local on the left, remote on the right - with recursive upload/download, drag and drop between the panes, hash comparison, and folders that keep themselves deployed on every save or every git commit. |
+| **SSH** | A terminal and nothing else: double-click and you are at the server's prompt. Keys, your SSH agent, jump hosts and ProxyCommand work as they do for SFTP, and a server that runs no SFTP at all - a router, a locked-down box - still opens. |
 
 Open as many as you like at once, in tabs, and put two of them side by side.
 
@@ -38,7 +39,7 @@ launch - see [Upgrading from MySQL Runner](#upgrading-from-mysql-runner).</sub>
   **Windows Credential Manager**, so you rarely have to retype it. Nothing is ever written
   to disk in plaintext.
 - **Connection list with real categories** - connections are filed by what they are:
-  **phpMyAdmin**, **MySQL**, **SQL Server** and **Other (FTP/SFTP)**, each heading carrying
+  **phpMyAdmin**, **MySQL**, **SQL Server**, **SSH** and **Other (FTP/SFTP)**, each heading carrying
   its count, and
   empty categories are never drawn. Give a connection a group of its own (Production,
   Client A...) and that wins instead; *Move to a group* on the right-click menu offers the
@@ -456,7 +457,7 @@ installer once ended up wrapping a 1.1.0 exe.
 ```powershell
 .\build_release.ps1                  # -> dist_onefile_upx\Sitekeeper.exe + release\*.zip
 powershell -ExecutionPolicy Bypass -File installer\build.ps1
-                                     # -> installer\Sitekeeper-1.13.0-Setup.exe
+                                     # -> installer\Sitekeeper-1.14.0-Setup.exe
 ```
 
 It builds from the virtual environment at `%USERPROFILE%\.venvs\mysqlrunner`, which needs

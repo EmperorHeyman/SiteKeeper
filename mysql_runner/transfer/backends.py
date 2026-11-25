@@ -42,8 +42,14 @@ def build(
     jump: object = None,
     proxy_command: str = "",
 ) -> RemoteFS:
-    """The backend for one endpoint. Imports the driver, does not connect."""
-    if kind == ConnectionKind.SFTP:
+    """The backend for one endpoint. Imports the driver, does not connect.
+
+    SSH and SFTP are the same client. The difference is what a login must
+    come with: an SFTP connection that cannot open the SFTP subsystem has
+    failed, and an SSH connection that cannot has not - a shell is all it
+    was ever for.
+    """
+    if kind.speaks_ssh:
         from mysql_runner.transfer.sftp_client import SFTPFileSystem
 
         return SFTPFileSystem(
@@ -57,6 +63,7 @@ def build(
             host_key_mode=host_key_mode,
             jump=jump,
             proxy_command=proxy_command,
+            require_sftp=kind == ConnectionKind.SFTP,
         )
     from mysql_runner.transfer.ftp_client import FTPFileSystem
 
@@ -95,10 +102,10 @@ def jump_for(profile, lookup) -> tuple[object, str]:
             "connection, but that connection no longer exists. Edit "
             f"{profile.label} and pick a jump host, or clear the setting."
         )
-    if bastion.kind != ConnectionKind.SFTP:
+    if not bastion.kind.speaks_ssh:
         return None, (
             f"{profile.label} is set to connect through {bastion.label}, "
-            f"which is a {bastion.kind.value} connection. Only SFTP "
+            f"which is a {bastion.kind.value} connection. Only SSH and SFTP "
             "connections can forward for another."
         )
     from mysql_runner.transfer.sftp_client import JumpHost

@@ -16,11 +16,22 @@ class ConnectionKind(str, Enum):
     FTP = "ftp"                # Plain FTP file transfer.
     FTPS = "ftps"              # FTP over explicit TLS.
     SFTP = "sftp"              # SFTP over SSH.
+    SSH = "ssh"                # An SSH login: a terminal, no file manager.
 
     @property
     def is_transfer(self) -> bool:
         """Whether this kind opens the dual-pane file manager."""
         return self in (ConnectionKind.FTP, ConnectionKind.FTPS, ConnectionKind.SFTP)
+
+    @property
+    def speaks_ssh(self) -> bool:
+        """Whether this kind logs in over SSH itself.
+
+        These are the kinds with a private key, an agent, a jump host and a
+        host key of their own - and the only ones another connection can
+        tunnel through.
+        """
+        return self in (ConnectionKind.SFTP, ConnectionKind.SSH)
 
     @property
     def is_sql(self) -> bool:
@@ -57,12 +68,13 @@ DEFAULT_PORTS = {
     ConnectionKind.FTP: 21,
     ConnectionKind.FTPS: 21,
     ConnectionKind.SFTP: 22,
+    ConnectionKind.SSH: 22,
 }
 
 
 @dataclass
 class ServerProfile:
-    """A saved connection: phpMyAdmin, native MySQL, or FTP/SFTP transfer."""
+    """A saved connection: phpMyAdmin, a SQL console, FTP/SFTP, or SSH."""
 
     label: str
     url: str = ""
@@ -107,7 +119,7 @@ class ServerProfile:
     #: on the same host with the same credentials. Zero means nobody has
     #: decided yet, which is what lets the app ask once - handing an FTP
     #: password to a different service is a decision, not a detail - and
-    #: never ask again. SFTP ignores this and uses its own port.
+    #: never ask again. SFTP and SSH ignore this and use their own port.
     ssh_port: int = 0
     #: Offer the keys held by an SSH agent - Pageant, Windows' own ssh-agent,
     #: 1Password. On by default: plenty of accounts have no password at all

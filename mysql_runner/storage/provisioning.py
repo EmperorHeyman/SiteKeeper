@@ -95,6 +95,7 @@ REFUSED_FIELDS = {
 #: Connection kinds a provider may ask for, by their wire name.
 _KINDS = {
     "sftp": ConnectionKind.SFTP,
+    "ssh": ConnectionKind.SSH,
     "ftp": ConnectionKind.FTP,
     "ftps": ConnectionKind.FTPS,
     "mysql": ConnectionKind.MYSQL,
@@ -563,7 +564,7 @@ def _profile_from(entry: dict) -> tuple[ServerProfile, str]:
     profile.use_default_keys = bool(entry.get("use_default_keys", False))
 
     key = ""
-    if kind == ConnectionKind.SFTP:
+    if kind.speaks_ssh:
         key = _private_key(entry.get("private_key"))
     return profile, key
 

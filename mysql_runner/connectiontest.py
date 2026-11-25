@@ -36,7 +36,7 @@ import urllib.request
 from dataclasses import dataclass, field
 
 from mysql_runner.storage.models import AuthType, ConnectionKind
-from mysql_runner.transfer import backends, hostkeys
+from mysql_runner.transfer import backends, hostkeys, remote_exec
 from mysql_runner.transfer.base import Capability, TransferError
 
 #: How long any one step may take. Long enough for a slow SFTP handshake over
@@ -112,6 +112,8 @@ def run(
             return _test_sql(profile)
         if profile.kind.is_transfer:
             return _test_transfer(profile, jump, host_key_mode)
+        if profile.kind == ConnectionKind.SSH:
+            return _test_shell(profile, jump, host_key_mode)
     except Exception as exc:  # a test that crashes has still found something
         return TestResult(FAIL, _unexpected(exc))
     return TestResult(
@@ -234,6 +236,72 @@ def _test_transfer(profile, jump, host_key_mode: str) -> TestResult:
 
     summary = (
         f"Connected to {profile.host} as {profile.username or 'anonymous'}."
+        if state == OK
+        else f"Logged in to {profile.host}, but not everything checked out."
+    )
+    return TestResult(state, summary, facts)
+
+
+def _test_shell(profile, jump, host_key_mode: str) -> TestResult:
+    """Log in over SSH and prove a command runs - which is all a shell is.
+
+    A login the server accepts but will not run anything for is the one way
+    an SSH connection is "almost" right: the password is good, and the
+    terminal will still open onto nothing. That is said rather than passed.
+    """
+    if not profile.host.strip():
+        return TestResult(FAIL, "No host to connect to.")
+    remote = backends.for_profile(
+        profile, jump=jump, host_key_mode=host_key_mode
+    )
+    try:
+        banner = remote.connect()
+    except hostkeys.HostKeyUnknown as unknown:
+        return TestResult(
+            WARN,
+            f"{unknown.host} has not been confirmed as your server yet.",
+            [str(unknown)],
+            host_key=unknown,
+        )
+    except TransferError as exc:
+        return TestResult(FAIL, "The server refused the login.", [str(exc)])
+    except Exception as exc:
+        return TestResult(FAIL, "Could not connect.", [_unexpected(exc)])
+
+    facts = [banner.strip()] if banner else []
+    state = OK
+    try:
+        if not remote.supports(Capability.EXEC):
+            state = WARN
+            facts.append(
+                "The login is accepted, but the server will not run commands "
+                "for this account, so a terminal will have nothing to show."
+            )
+        else:
+            wanted = profile.remote_dir.strip()
+            probe = f"cd {remote_exec.quote(wanted)} && pwd" if wanted else "pwd"
+            result = remote.exec_command(probe, timeout=TIMEOUT)
+            where = result.stdout.strip()
+            if result.ok:
+                facts.append(f"Starts in {where}" if where else "Commands run.")
+            else:
+                state = WARN
+                facts.append(
+                    f"But {wanted} could not be entered: "
+                    f"{result.stderr.strip() or 'the shell said no'}"
+                )
+    except Exception as exc:
+        state = WARN
+        facts.append(f"Logged in, but a test command failed: {_unexpected(exc)}")
+    finally:
+        try:
+            remote.close()
+        except Exception:
+            pass
+
+    user = profile.username or "?"
+    summary = (
+        f"Logged in to {profile.host} as {user}."
         if state == OK
         else f"Logged in to {profile.host}, but not everything checked out."
     )

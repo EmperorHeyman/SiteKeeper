@@ -4,6 +4,35 @@ All notable changes to Sitekeeper are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/) and
 [Semantic Versioning](https://semver.org/).
 
+## [1.14.0] - 2026-11-25
+
+### Added
+- **SSH connections - a terminal, and nothing else.** Until now a shell was
+  something a file-transfer connection offered on the side: to get a prompt on
+  a server you saved it as SFTP and opened its terminal, which meant a file
+  manager you did not want and, on a server with no SFTP subsystem, no
+  connection at all. **SSH (terminal)** is now a type of its own in the
+  Add/Edit dialog. Connect - or double-click - opens the shell straight away.
+
+  It takes everything SFTP does for logging in: a private key, the keys in your
+  SSH agent, a jump host, a ProxyCommand, the host-key check. It has one
+  optional folder, where the shell starts. And it does not need SFTP: a
+  server that gives the account a shell but runs no file transfer - a router,
+  a switch, a locked-down box - opens like any other.
+
+  SSH connections get their own heading in the connection list and a terminal
+  icon, can be the jump host for another connection, open in PuTTY or your own
+  terminal from the right-click menu, and have a **Test connection** that logs
+  in and proves a command runs. `run_command` over MCP accepts them, and a
+  hosting provider can hand one over with `"kind": "ssh"`.
+
+### Changed
+- **`ssh://` connection strings become SSH connections**, not SFTP ones. An
+  `ssh://` address names a login; `scp://` and `sftp://` still open the file
+  manager.
+- **A terminal borrowed by an FTP or FTPS connection no longer needs SFTP** on
+  the server, only a shell - which is all it ever used.
+
 ## [1.13.0] - 2026-09-16
 
 ### Added

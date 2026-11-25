@@ -218,7 +218,7 @@ Each object in `connections` describes one saved connection. Only `label`,
 | Field | Type | Applies to | Notes |
 | --- | --- | --- | --- |
 | `label` | string | all | What the customer sees in the sidebar. Lead with the domain: `example.cz - web`, not `SFTP Account 1`. Max 120 chars. |
-| `kind` | string | all | `sftp`, `ftp`, `ftps`, `mysql`, `mssql` or `phpmyadmin`. |
+| `kind` | string | all | `sftp`, `ssh`, `ftp`, `ftps`, `mysql`, `mssql` or `phpmyadmin`. `ssh` is a shell login with no file manager - for an account that has a shell but nothing to upload. |
 | `host` | string | all but `phpmyadmin` | Hostname or IP of the service. |
 | `port` | int | all but `phpmyadmin` | Omit or `0` to use the protocol default (22 / 21 / 3306 / 1433). |
 | `username` | string | all | |
@@ -229,10 +229,10 @@ Each object in `connections` describes one saved connection. Only `label`,
 | `instance` | string | `mssql` | A named SQL Server instance, the part after the backslash in `MACHINE\SQLEXPRESS`. Omit for a default instance on a port. |
 | `encrypt` | bool | `mssql` | Default `true`. |
 | `trust_certificate` | bool | `mssql` | Default `true`. Set it `false` only if the server presents a certificate issued by an authority the customer's PC already trusts; with a self-signed one, `false` means the connection cannot be made at all. |
-| `remote_dir` | string | `sftp`, `ftp`, `ftps` | Absolute path the remote pane opens in. **Set this.** See below. |
+| `remote_dir` | string | `sftp`, `ssh`, `ftp`, `ftps` | Absolute path the remote pane opens in - or, for `ssh`, the directory the terminal starts in. **Set this.** See below. |
 | `passive` | bool | `ftp`, `ftps` | Default `true`. Change it only if your firewall genuinely requires active mode. |
 | `ssh_port` | int | `ftp`, `ftps` | The SSH port on the same host, if the account has shell access. Lets the terminal work for an FTP account without asking the customer. Omit if there is no shell. |
-| `use_agent` | bool | `sftp` | Default `true`. |
+| `use_agent` | bool | `sftp`, `ssh` | Default `true`. |
 | `group` | string | all | Files the connection in the sidebar. **Use the domain or the account name** - a customer with nine sites gets nine tidy groups instead of one wall of entries. |
 | `environment` | string | all | `none`, `dev`, `staging` or `prod`. `prod` gives the tab a red dot and tint, which is the thing that stops a customer running a delete on the wrong server. Set it honestly. |
 
@@ -347,7 +347,8 @@ example.cz - pma      = https://pma.cloudcore.cz/
 
 Percent-encode the username and password. Schemes understood: `sftp`, `ssh`,
 `scp`, `ftp`, `ftps`, `ftpes`, `mysql`, `mssql`, `sqlserver`, `http`, `https`
-(the last two become phpMyAdmin connections). A bare `host:port/path` with no
+(the last two become phpMyAdmin connections). `ssh://` becomes an SSH
+(terminal) connection and `scp://` an SFTP one. A bare `host:port/path` with no
 scheme is read as SFTP. The path becomes the remote directory, or for the two
 database schemes the database. A named SQL Server instance has no place in a
 URL - a backslash in a host is not one - so a `mssql://` line names a port,

@@ -91,6 +91,7 @@ _DEFAULT_CATEGORIES = (
     ("phpMyAdmin", (ConnectionKind.PHPMYADMIN,)),
     ("MySQL", (ConnectionKind.MYSQL,)),
     ("SQL Server", (ConnectionKind.MSSQL,)),
+    ("SSH", (ConnectionKind.SSH,)),
     (
         "Other (FTP/SFTP)",
         (ConnectionKind.FTP, ConnectionKind.FTPS, ConnectionKind.SFTP),
@@ -125,6 +126,7 @@ _KIND_BADGES = {
     ConnectionKind.FTP: "ftp",
     ConnectionKind.FTPS: "ftps",
     ConnectionKind.SFTP: "sftp",
+    ConnectionKind.SSH: "ssh",
 }
 
 
@@ -1196,8 +1198,8 @@ class MainWindow(QMainWindow):
                 self,
                 "No terminal here",
                 f"{profile.label} is a {profile.kind.value} connection. "
-                "Terminals are for the file-transfer connections - FTP, FTPS "
-                "and SFTP - which are servers you can log in to.",
+                "Terminals are for SSH connections and the file-transfer ones "
+                "- FTP, FTPS and SFTP - which are servers you can log in to.",
             )
             return
         if not sftp_client.driver_available():
@@ -1296,6 +1298,12 @@ class MainWindow(QMainWindow):
         self._connect_tab_signals(tab)
 
     def _open_tab(self, profile: ServerProfile) -> None:
+        if profile.kind == ConnectionKind.SSH:
+            # An SSH connection *is* its terminal: connecting opens the shell,
+            # through the same path - jump host, host key and all - as the
+            # terminal an SFTP or FTP connection offers.
+            self._open_terminal_for(profile)
+            return
         tab = self._build_tab(profile)
         if tab is None:
             return

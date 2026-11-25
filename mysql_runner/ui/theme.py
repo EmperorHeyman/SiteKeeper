@@ -373,7 +373,8 @@ def kind_icon(kind: str, dark: bool, *, size: int = 16) -> QIcon:
     ``phpmyadmin`` is a globe (it is a website), ``mysql`` and ``mssql`` a
     database cylinder, ``ftp`` a pair of transfer arrows, and ``ftps``/
     ``sftp`` the same arrows carrying a green padlock - encryption being the
-    difference worth seeing at a glance.
+    difference worth seeing at a glance. ``ssh`` is a terminal window with a
+    prompt in it, because a shell is all it opens.
     """
     key = (kind, dark, size)
     cached = _kind_icon_cache.get(key)
@@ -391,6 +392,8 @@ def kind_icon(kind: str, dark: bool, *, size: int = 16) -> QIcon:
         _paint_globe(painter, box, colour, scale)
     elif kind in ("mysql", "mssql"):
         _paint_database(painter, box, colour, scale)
+    elif kind == "ssh":
+        _paint_terminal(painter, box, colour, scale)
     else:
         _paint_transfer(
             painter, box, colour, scale,
@@ -440,6 +443,29 @@ def _paint_database(painter: "QPainter", box: QRectF, colour: QColor, scale: int
                         right - left, lid_height)
     for rect in (middle_arc, bottom_arc):
         painter.drawArc(rect, 180 * 16, 180 * 16)
+
+
+def _paint_terminal(painter: "QPainter", box: QRectF, colour: QColor, scale: int) -> None:
+    """A terminal window: a rounded frame, a ``>`` prompt and a cursor."""
+    pen = QPen(colour)
+    pen.setWidthF(1.5 * scale)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    frame = box.adjusted(0, box.height() * 0.08, 0, -box.height() * 0.08)
+    radius = 2.0 * scale
+    painter.drawRoundedRect(frame, radius, radius)
+    mid_y = frame.center().y()
+    reach = frame.height() * 0.20
+    left = frame.left() + frame.width() * 0.20
+    tip = left + frame.width() * 0.20
+    painter.drawLine(QPointF(left, mid_y - reach), QPointF(tip, mid_y))
+    painter.drawLine(QPointF(tip, mid_y), QPointF(left, mid_y + reach))
+    painter.drawLine(
+        QPointF(frame.left() + frame.width() * 0.52, mid_y + reach),
+        QPointF(frame.left() + frame.width() * 0.80, mid_y + reach),
+    )
 
 
 def _paint_transfer(

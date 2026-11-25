@@ -24,7 +24,9 @@ from mysql_runner.storage.models import ConnectionKind, Environment, ServerProfi
 #: URL schemes understood on the way in.
 SCHEMES = {
     "sftp": ConnectionKind.SFTP,
-    "ssh": ConnectionKind.SFTP,
+    # ssh:// is a login, so it opens as one. scp:// names a file copy, which
+    # is what the SFTP file manager is for.
+    "ssh": ConnectionKind.SSH,
     "scp": ConnectionKind.SFTP,
     "ftp": ConnectionKind.FTP,
     "ftps": ConnectionKind.FTPS,
@@ -39,6 +41,7 @@ SCHEMES = {
 #: The scheme written back out for each kind.
 _KIND_SCHEME = {
     ConnectionKind.SFTP: "sftp",
+    ConnectionKind.SSH: "ssh",
     ConnectionKind.FTP: "ftp",
     ConnectionKind.FTPS: "ftps",
     ConnectionKind.MYSQL: "mysql",

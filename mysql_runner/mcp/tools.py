@@ -208,13 +208,22 @@ class AppAccess:
         the machine: the server is nearly always administered over SSH with
         the same account. So their shell is a second connection, an SSH login
         to the same host (see ``transfer/shellaccess.py``), opened once and
-        kept beside the first.
+        kept beside the first. An SSH profile is nothing but that login.
         """
-        if not profile.kind.is_transfer:
+        if not shellaccess.has_shell(profile):
             raise ToolError(
                 f"{profile.label} is a {profile.kind.value} profile, so "
                 "there is no server to run a command on."
             )
+        if profile.kind == ConnectionKind.SSH:
+            fs = self._session(profile.id, profile)
+            if not fs.supports(Capability.EXEC):
+                raise ToolError(
+                    f"{profile.label} logs in over SSH, but this account is "
+                    "not allowed to run anything - the server refuses to "
+                    "open a command channel for it."
+                )
+            return fs
         if profile.kind == ConnectionKind.SFTP:
             fs = self.remote(profile)
             if not fs.supports(Capability.EXEC):
@@ -1796,9 +1805,9 @@ def run_command(access: AppAccess, args: dict) -> str:
     if not command:
         raise ToolError("Say what to run.")
     cwd = str(args.get("cwd", "")).strip()
-    if not cwd and profile.kind == ConnectionKind.SFTP:
-        # Only SFTP's start directory can be trusted as a shell path: it is
-        # the same filesystem the shell sees. An FTP server often chroots, so
+    if not cwd and profile.kind.speaks_ssh:
+        # Only an SSH or SFTP start directory can be trusted as a shell path:
+        # it is the same filesystem the shell sees. An FTP server often chroots, so
         # its start directory need not exist over SSH, and cd-ing there
         # unasked would fail the command for a reason nobody could act on.
         # Borrowed shells start where the account logs in, which is real.
@@ -2602,7 +2611,7 @@ TOOLS: dict[str, tuple] = {
     ),
     "run_command": (
         run_command,
-        "Run one shell command on an FTP/FTPS/SFTP server and get its output "
+        "Run one shell command on an SSH/SFTP/FTP/FTPS server and get its output "
         "and exit status. Needs \"Run commands on the server\" in Sitekeeper. "
         "FTP and FTPS have no shell of their own, so those connections are "
         "run over SSH on the same host with the same credentials (port 22 "

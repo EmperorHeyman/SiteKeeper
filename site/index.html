@@ -1,0 +1,1125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sitekeeper - every server you look after, one double-click away</title>
+<meta name="description" content="Sitekeeper keeps your server logins in an encrypted vault and opens each one as a logged-in phpMyAdmin tab, a MySQL or SQL Server console, a terminal, or a two-pane file manager that deploys on every save or git commit. Free for Windows.">
+<link rel="icon" href="favicon.ico">
+<meta name="theme-color" content="#0e0e0f">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sitekeeper">
+<meta property="og:title" content="Sitekeeper - every server you look after, one double-click away">
+<meta property="og:description" content="phpMyAdmin, MySQL and SQL Server consoles, terminals and safe SFTP/FTP deploys from one encrypted list. Free for Windows.">
+<meta property="og:image" content="https://sitekeeper.em-production.eu/assets/og.png">
+<meta property="og:url" content="https://sitekeeper.em-production.eu/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://sitekeeper.em-production.eu/">
+<link rel="preload" href="assets/fonts/ibm-plex-sans-var-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/archivo-var-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/fonts.css">
+<script>
+/* The language is decided before anything paints, so a Czech visitor never
+   sees the English page flash first. ?lang= wins and is remembered; then an
+   earlier choice (shared with the handbook); then the browser's language. */
+(function () {
+  var key = "sitekeeper.site.lang", lang = null;
+  var asked = /[?&]lang=(cs|en)\b/.exec(location.search);
+  try {
+    if (asked) { localStorage.setItem(key, asked[1]); }
+    lang = localStorage.getItem(key);
+  } catch (e) {}
+  if (asked) { lang = asked[1]; }
+  if (lang !== "cs" && lang !== "en") {
+    lang = /^(cs|sk)\b/i.test(navigator.language || "") ? "cs" : "en";
+  }
+  document.documentElement.lang = lang;
+}());
+</script>
+<style>
+/* ---------------------------------------------------------------------------
+   Sitekeeper website.
+
+   Same palette and the same rule as the app (mysql_runner/ui/theme.py) and
+   the handbook: every grey is a true neutral, and one hue is allowed back in -
+   on the action the screen is for, which here is Download. Red, amber and
+   green appear only inside the pictures of the app, where they mean what they
+   mean there: production, in progress, connected.
+--------------------------------------------------------------------------- */
+
+:root {
+  --bg: #fbfbfc;
+  --panel: #ffffff;
+  --panel-alt: #f5f5f8;
+  --card: #f2f2f5;
+  --border: #dcdce1;
+  --border-soft: #e9e9ee;
+  --text: #17171a;
+  --text-dim: #56565e;
+  --text-faint: #86868f;
+  --primary: #2563eb;
+  --primary-hover: #1d4fd0;
+  --primary-soft: #e8efff;
+  --primary-edge: #b9cdfb;
+  --on-primary: #ffffff;
+  --code-bg: #f4f4f7;
+  --shadow: 0 1px 2px rgba(15, 15, 20, .06), 0 8px 24px -16px rgba(15, 15, 20, .18);
+
+  --display: "Archivo", "Segoe UI", system-ui, sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  --wrap: 1120px;
+  --gutter: 24px;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e0e0f;
+    --panel: #141415;
+    --panel-alt: #121213;
+    --card: #1c1c1f;
+    --border: #333338;
+    --border-soft: #26262a;
+    --text: #e6e6e8;
+    --text-dim: #a2a2a8;
+    --text-faint: #6e6e74;
+    --primary: #3d7eff;
+    --primary-hover: #5b92ff;
+    --primary-soft: #16223d;
+    --primary-edge: #2a3f6e;
+    --on-primary: #0e1220;
+    --code-bg: #1a1a1c;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .5), 0 12px 32px -20px rgba(0, 0, 0, .9);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #0e0e0f;
+  --panel: #141415;
+  --panel-alt: #121213;
+  --card: #1c1c1f;
+  --border: #333338;
+  --border-soft: #26262a;
+  --text: #e6e6e8;
+  --text-dim: #a2a2a8;
+  --text-faint: #6e6e74;
+  --primary: #3d7eff;
+  --primary-hover: #5b92ff;
+  --primary-soft: #16223d;
+  --primary-edge: #2a3f6e;
+  --on-primary: #0e1220;
+  --code-bg: #1a1a1c;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .5), 0 12px 32px -20px rgba(0, 0, 0, .9);
+  color-scheme: dark;
+}
+
+/* One language at a time; both are in the page. */
+html[lang="cs"] [data-l="en"],
+html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
+
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 72px; -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 16px/1.65 var(--body);
+  overflow-x: hidden;
+}
+img, svg { max-width: 100%; }
+[hidden] { display: none !important; }
+a { color: var(--primary); text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+code, .mono { font-family: var(--mono); font-size: .9em; }
+code { background: var(--code-bg); border: 1px solid var(--border-soft); border-radius: 5px; padding: .05em .35em; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.wrap { max-width: calc(var(--wrap) + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter); }
+
+h1, h2, h3 { font-family: var(--display); font-weight: 700; letter-spacing: -.015em; line-height: 1.15; margin: 0; text-wrap: balance; }
+h2 { font-size: clamp(1.7rem, 3.4vw, 2.4rem); }
+h3 { font-size: 1.12rem; letter-spacing: -.005em; line-height: 1.3; }
+p { margin: 0; }
+.eyebrow {
+  font: 500 .78rem/1 var(--mono);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.lede { font-size: 1.12rem; color: var(--text-dim); max-width: 62ch; }
+
+/* ----- buttons ------------------------------------------------------------ */
+.btn {
+  display: inline-flex; align-items: center; gap: .55em;
+  font: 600 .95rem/1 var(--body);
+  padding: .78em 1.15em;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  text-decoration: none !important;
+  white-space: nowrap;
+  transition: background-color .15s, border-color .15s, color .15s;
+}
+.btn svg { flex: none; }
+.btn-primary { background: var(--primary); color: var(--on-primary); box-shadow: 0 6px 18px -8px rgba(37, 99, 235, .7); }
+.btn-primary:hover { background: var(--primary-hover); }
+.btn-lg { font-size: 1.05rem; padding: .95em 1.4em; border-radius: 12px; }
+.btn-quiet { background: var(--panel); color: var(--text); border-color: var(--border); }
+.btn-quiet:hover { border-color: var(--text-faint); }
+.btn-text { color: var(--text-dim); padding-left: .4em; padding-right: .4em; }
+.btn-text:hover { color: var(--text); }
+
+/* ----- top bar ------------------------------------------------------------ */
+.topbar {
+  position: sticky; top: 0; z-index: 50;
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  -webkit-backdrop-filter: saturate(1.4) blur(12px);
+  backdrop-filter: saturate(1.4) blur(12px);
+  border-bottom: 1px solid transparent;
+  transition: border-color .2s;
+}
+.topbar.scrolled { border-bottom-color: var(--border-soft); }
+.topbar .wrap { display: flex; align-items: center; gap: 20px; height: 60px; }
+.brand { display: inline-flex; align-items: center; gap: 9px; color: var(--text); font: 700 1.08rem/1 var(--display); letter-spacing: -.01em; }
+.brand:hover { text-decoration: none; }
+.nav { display: flex; gap: 4px; margin-left: 12px; }
+.nav a { color: var(--text-dim); font-size: .92rem; font-weight: 500; padding: 6px 10px; border-radius: 8px; }
+.nav a:hover { color: var(--text); background: var(--card); text-decoration: none; }
+.bar-spacer { flex: 1; }
+.lang { display: inline-flex; border: 1px solid var(--border); border-radius: 9px; padding: 2px; background: var(--panel); }
+.lang button {
+  font: 600 .74rem/1 var(--mono); letter-spacing: .04em;
+  color: var(--text-faint); background: none; border: 0; border-radius: 7px;
+  padding: 6px 8px; cursor: pointer;
+}
+.lang button[aria-pressed="true"] { color: var(--text); background: var(--card); }
+.topbar .btn { padding: .6em .95em; font-size: .88rem; }
+
+/* ----- hero --------------------------------------------------------------- */
+.hero { padding: 72px 0 0; }
+.hero-copy { max-width: 760px; }
+.hero h1 { font-size: clamp(2.35rem, 6.2vw, 4.1rem); letter-spacing: -.03em; line-height: 1.04; margin: 18px 0 22px; }
+.hero .lede { font-size: clamp(1.05rem, 1.6vw, 1.2rem); }
+.cta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-top: 32px; }
+.cta-meta { margin-top: 14px; font-size: .84rem; color: var(--text-faint); }
+.cta-meta > span + span::before { content: "·"; margin: 0 .55em; }
+.hero-shot { margin: 56px 0 0; position: relative; }
+.hero-shot::before {
+  content: ""; position: absolute; inset: 12% -4% -8%; z-index: -1;
+  background: radial-gradient(60% 60% at 50% 40%, color-mix(in srgb, var(--primary) 16%, transparent), transparent 70%);
+  filter: blur(20px);
+}
+
+/* ----- sections ----------------------------------------------------------- */
+section.band { padding: 104px 0; }
+section.band.alt { background: var(--panel-alt); border-top: 1px solid var(--border-soft); border-bottom: 1px solid var(--border-soft); }
+.head { max-width: 720px; margin-bottom: 44px; }
+.head h2 { margin: 12px 0 16px; }
+
+.grid { display: grid; gap: 16px; }
+.g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* five: three across the top, two wider ones under them */
+.g5 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.g5 > :nth-child(-n+3) { grid-column: span 2; }
+.g5 > :nth-child(n+4) { grid-column: span 3; }
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 22px 22px 24px;
+  box-shadow: var(--shadow);
+}
+.card h3 { margin: 12px 0 8px; }
+.card p { color: var(--text-dim); font-size: .95rem; }
+.card .ic {
+  width: 38px; height: 38px; display: grid; place-items: center;
+  border-radius: 10px; background: var(--card); border: 1px solid var(--border-soft); color: var(--text-dim);
+}
+.card .tag { font: 500 .74rem/1.35 var(--mono); color: var(--text-faint); letter-spacing: .02em; min-height: 2.7em; }
+.note-line {
+  margin-top: 22px; display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap;
+  color: var(--text-dim); font-size: .95rem;
+}
+.pill {
+  display: inline-block; font: 500 .74rem/1 var(--mono); letter-spacing: .02em;
+  padding: 5px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-dim); background: var(--panel);
+  white-space: nowrap;
+}
+
+/* two columns: words and a picture */
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr); gap: 56px; align-items: center; }
+.split.flip > :first-child { order: 2; }
+.split h2 { margin: 12px 0 16px; }
+.points { list-style: none; padding: 0; margin: 26px 0 0; display: grid; gap: 14px; }
+.points li { position: relative; padding-left: 26px; color: var(--text-dim); }
+.points li::before {
+  content: ""; position: absolute; left: 2px; top: .62em; width: 12px; height: 7px;
+  border-left: 2px solid var(--text-faint); border-bottom: 2px solid var(--text-faint);
+  transform: translateY(-50%) rotate(-45deg);
+}
+.points strong { color: var(--text); font-weight: 600; }
+
+/* steps */
+.steps { counter-reset: s; }
+.step { position: relative; padding-top: 4px; }
+.step::before {
+  counter-increment: s; content: counter(s);
+  display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
+  font: 600 .95rem/1 var(--mono); color: var(--text); background: var(--panel); border: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+.step h3 { margin-bottom: 6px; }
+.step p { color: var(--text-dim); font-size: .95rem; }
+
+/* download */
+.dl {
+  margin-top: 56px;
+  display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 0;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 18px; overflow: hidden;
+  box-shadow: var(--shadow);
+}
+.dl-main { padding: 36px; }
+.dl-main h2 { font-size: clamp(1.6rem, 3vw, 2.1rem); margin: 10px 0 22px; }
+.facts { margin: 28px 0 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px 22px; font-size: .92rem; }
+.facts dt { color: var(--text-faint); }
+.facts dd { margin: 0; color: var(--text); min-width: 0; }
+.hash { display: flex; gap: 8px; align-items: flex-start; }
+.hash code { font-size: .78rem; word-break: break-all; background: none; border: 0; padding: 0; color: var(--text-dim); line-height: 1.5; }
+.copy {
+  flex: none; font: 500 .74rem/1 var(--body); color: var(--text-dim); background: var(--panel);
+  border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; cursor: pointer;
+}
+.copy:hover { color: var(--text); border-color: var(--text-faint); }
+.warn {
+  margin-top: 24px; padding: 14px 16px; border-radius: 12px;
+  background: var(--card); border: 1px solid var(--border-soft);
+  font-size: .9rem; color: var(--text-dim);
+}
+.warn strong { color: var(--text); }
+.dl-new { padding: 36px; background: var(--panel-alt); border-left: 1px solid var(--border-soft); }
+.dl-new h3 { margin: 10px 0 16px; }
+.dl-new ul { margin: 0; padding: 0 0 0 1.1em; display: grid; gap: 10px; color: var(--text-dim); font-size: .93rem; }
+.dl-new li::marker { color: var(--text-faint); }
+.dl-new .more { margin-top: 20px; font-size: .92rem; }
+
+/* faq */
+.faq { max-width: 820px; }
+.faq details { border-bottom: 1px solid var(--border); }
+.faq details:first-of-type { border-top: 1px solid var(--border); }
+.faq summary {
+  list-style: none; cursor: pointer; padding: 20px 40px 20px 0; position: relative;
+  font: 600 1.05rem/1.4 var(--body); color: var(--text);
+}
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after {
+  content: ""; position: absolute; right: 8px; top: 50%; width: 9px; height: 9px;
+  border-right: 2px solid var(--text-faint); border-bottom: 2px solid var(--text-faint);
+  transform: translateY(-70%) rotate(45deg); transition: transform .2s;
+}
+.faq details[open] summary::after { transform: translateY(-30%) rotate(-135deg); }
+.faq details p { padding: 0 0 22px; color: var(--text-dim); max-width: 70ch; }
+
+/* footer */
+footer { border-top: 1px solid var(--border-soft); padding: 36px 0 48px; color: var(--text-faint); font-size: .88rem; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: center; }
+footer nav { display: flex; flex-wrap: wrap; gap: 6px 20px; }
+footer a { color: var(--text-dim); }
+
+/* ---------------------------------------------------------------------------
+   Pictures of the app. Drawn, not screenshotted, so they stay sharp and stay
+   true to the app's own dark palette whatever theme the page is in. The
+   labels inside are the app's real ones, which are English in both languages.
+--------------------------------------------------------------------------- */
+.win {
+  --m-bg: #0e0e0f; --m-panel: #141415; --m-alt: #1a1a1c; --m-card: #202023;
+  --m-border: #333338; --m-soft: #28282c;
+  --m-text: #e6e6e8; --m-dim: #a2a2a8; --m-faint: #6e6e74;
+  --m-blue: #3d7eff; --m-blue-soft: rgba(61, 126, 255, .15);
+  --m-red: #e5484d; --m-amber: #f0a83c; --m-green: #3ecf8e;
+  background: var(--m-panel); color: var(--m-text);
+  border: 1px solid #2c2c31; border-radius: 12px; overflow: hidden;
+  font: 400 12.5px/1.45 var(--body);
+  box-shadow: 0 40px 90px -40px rgba(0, 0, 0, .65), 0 2px 8px rgba(0, 0, 0, .18);
+  text-align: left; user-select: none;
+}
+.win .mono { font-family: var(--mono); font-size: 11.5px; }
+.win-bar { display: flex; align-items: center; height: 34px; padding-left: 12px; gap: 8px; background: var(--m-bg); border-bottom: 1px solid var(--m-soft); color: var(--m-dim); font-size: 12px; }
+.win-bar svg { color: var(--m-text); }
+.caps { margin-left: auto; display: flex; height: 100%; }
+.caps i { width: 42px; height: 100%; position: relative; }
+.caps i::before { content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.caps .min::before { width: 10px; height: 1px; background: var(--m-dim); }
+.caps .max::before { width: 9px; height: 9px; border: 1px solid var(--m-dim); }
+.caps .cls::before { content: "\00d7"; font-size: 16px; color: var(--m-dim); line-height: 1; }
+
+.app { display: grid; grid-template-columns: 196px minmax(0, 1fr); min-height: 392px; }
+.side { background: var(--m-bg); border-right: 1px solid var(--m-soft); padding: 10px 8px; }
+.search { border: 1px solid var(--m-border); border-radius: 7px; padding: 5px 9px; color: var(--m-faint); margin-bottom: 10px; display: flex; gap: 7px; align-items: center; }
+.cat { display: flex; justify-content: space-between; font: 600 10px/1 var(--body); letter-spacing: .07em; text-transform: uppercase; color: var(--m-faint); padding: 10px 8px 6px; }
+.row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; color: var(--m-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row.sel { background: var(--m-card); color: var(--m-text); }
+.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--m-faint); }
+.dot.red { background: var(--m-red); }
+.dot.green { background: var(--m-green); }
+
+.main { display: flex; flex-direction: column; min-width: 0; }
+.tabs { display: flex; background: var(--m-bg); border-bottom: 1px solid var(--m-soft); padding: 6px 6px 0; gap: 2px; }
+.tab { display: flex; align-items: center; gap: 7px; padding: 7px 12px; border-radius: 7px 7px 0 0; color: var(--m-faint); white-space: nowrap; }
+.tab.on { background: var(--m-panel); color: var(--m-text); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px; flex: 1; }
+.pane { border: 1px solid var(--m-soft); border-radius: 8px; overflow: hidden; background: var(--m-panel); min-width: 0; }
+.pane.dest { border-color: #2a3f6e; box-shadow: inset 3px 0 0 var(--m-blue); }
+.path { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--m-alt); border-bottom: 1px solid var(--m-soft); color: var(--m-dim); white-space: nowrap; overflow: hidden; }
+.path b { font: 600 10px/1 var(--body); letter-spacing: .07em; text-transform: uppercase; color: var(--m-faint); }
+.f { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 4px 10px; color: var(--m-dim); white-space: nowrap; }
+.f span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; }
+.f.sel { background: var(--m-blue-soft); color: var(--m-text); }
+.f .sz { color: var(--m-faint); font-family: var(--mono); font-size: 11px; }
+.f svg { color: var(--m-faint); }
+.f .sync { color: var(--m-dim); margin-left: 4px; }
+.actions { display: flex; align-items: center; gap: 8px; padding: 0 10px 10px; flex-wrap: wrap; }
+.mbtn { padding: 6px 11px; border-radius: 7px; border: 1px solid var(--m-border); color: var(--m-dim); white-space: nowrap; }
+.mbtn.go { background: var(--m-blue); border-color: var(--m-blue); color: #0e1220; font-weight: 600; }
+.mpill { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 11.5px; color: var(--m-green); background: #12251d; }
+.queue { border-top: 1px solid var(--m-soft); padding: 8px 10px 10px; display: grid; gap: 6px; background: var(--m-bg); }
+.q { display: grid; grid-template-columns: minmax(0, 1fr) 38% 40px; gap: 10px; align-items: center; color: var(--m-dim); }
+.q span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q .bar { height: 5px; border-radius: 3px; background: var(--m-card); overflow: hidden; }
+.q .bar i { display: block; height: 100%; background: var(--m-amber); border-radius: 3px; }
+.q.done .bar i { background: var(--m-green); }
+.q .pct { text-align: right; font-family: var(--mono); font-size: 11px; color: var(--m-faint); }
+
+/* compare window */
+.cmp-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 14px; border-bottom: 1px solid var(--m-soft); color: var(--m-dim); }
+.cmp-head .arrow { color: var(--m-faint); }
+.cmp { padding: 6px 0; }
+.c { display: grid; grid-template-columns: 18px 22px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 6px 14px; color: var(--m-dim); }
+.c .k { width: 13px; height: 13px; border-radius: 3px; border: 1px solid var(--m-border); }
+.c .k.on { background: var(--m-blue); border-color: var(--m-blue); position: relative; }
+.c .k.on::after { content: ""; position: absolute; left: 3.5px; top: 1px; width: 4px; height: 7px; border: solid #0e1220; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.c .mk { font-family: var(--mono); font-size: 13px; color: var(--m-text); text-align: center; }
+.c .mk.same { color: var(--m-faint); }
+.c .why { font-size: 11px; color: var(--m-faint); }
+.c.same { color: var(--m-faint); }
+.cmp-foot { display: flex; align-items: center; gap: 8px; padding: 10px 14px 14px; border-top: 1px solid var(--m-soft); }
+.cmp-foot .legend { margin-right: auto; color: var(--m-faint); font-size: 11.5px; }
+
+/* Connect Claude window */
+.grants { padding: 14px 16px 16px; display: grid; gap: 14px; }
+.grp { border: 1px solid var(--m-soft); border-radius: 9px; padding: 12px 14px 12px; }
+.grp > b { display: block; font-weight: 600; color: var(--m-text); margin-bottom: 4px; }
+.grp .hint { color: var(--m-faint); font-size: 11.5px; margin-bottom: 8px; }
+.chk { display: flex; align-items: center; gap: 9px; padding: 4px 0; color: var(--m-dim); }
+.chk .k { width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--m-border); flex: none; position: relative; }
+.chk .k.on { background: var(--m-blue); border-color: var(--m-blue); }
+.chk .k.on::after { content: ""; position: absolute; left: 4px; top: 1.5px; width: 4px; height: 7px; border: solid #0e1220; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.chk.on { color: var(--m-text); }
+.chk .sp { flex: 1; }
+.badge { font: 700 9.5px/1 var(--body); letter-spacing: .08em; color: #fff; background: var(--m-red); padding: 4px 6px; border-radius: 4px; }
+.cmd { font-family: var(--mono); font-size: 11.5px; color: var(--m-dim); background: var(--m-bg); border: 1px solid var(--m-soft); border-radius: 7px; padding: 8px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ----- narrow screens ---------------------------------------------------- */
+@media (max-width: 1020px) {
+  .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .g3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .g5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .g5 > :nth-child(n) { grid-column: auto; }
+  .g5 > :last-child { grid-column: 1 / -1; }
+  .split { grid-template-columns: minmax(0, 1fr); gap: 40px; }
+  .split.flip > :first-child { order: 0; }
+  .dl { grid-template-columns: minmax(0, 1fr); }
+  .dl-new { border-left: 0; border-top: 1px solid var(--border-soft); }
+}
+@media (max-width: 860px) {
+  .nav { display: none; }
+  .app { grid-template-columns: minmax(0, 1fr); }
+  .side { display: none; }
+}
+@media (max-width: 640px) {
+  :root { --gutter: 16px; }
+  .topbar .wrap { gap: 10px; }
+  .topbar .btn span { display: none; }
+  .hero { padding-top: 44px; }
+  section.band { padding: 72px 0; }
+  .g4, .g3, .g2, .g5 { grid-template-columns: minmax(0, 1fr); }
+  .head { margin-bottom: 32px; }
+  .panes { grid-template-columns: minmax(0, 1fr); }
+  .pane.local { display: none; }
+  .tab:nth-child(n+3) { display: none; }
+  .dl-main, .dl-new { padding: 26px 20px; }
+  .facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .facts dd { margin-bottom: 10px; }
+  .cta-row .btn-lg { width: 100%; justify-content: center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  * { transition: none !important; }
+}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-dl" viewBox="0 0 20 20"><path d="M10 3.2v9.6M6.2 9.2 10 13l3.8-3.8M4 16.6h12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-book" viewBox="0 0 20 20"><path d="M3.2 4.6c2.4-.9 4.7-.7 6.8.8 2.1-1.5 4.4-1.7 6.8-.8v10.8c-2.4-.9-4.7-.7-6.8.8-2.1-1.5-4.4-1.7-6.8-.8z M10 5.4v10.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+  <symbol id="i-dir" viewBox="0 0 16 16"><path d="M1.8 4.2c0-.7.5-1.2 1.2-1.2h3l1.5 1.6h5.5c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z" fill="currentColor" opacity=".55"/></symbol>
+  <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 1.8h5.2L12.4 5v8.6c0 .3-.3.6-.6.6H4c-.3 0-.6-.3-.6-.6V2.4c0-.3.3-.6.6-.6zM9 2v3.2h3.2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></symbol>
+  <symbol id="i-logo" viewBox="0 0 20 20"><rect x="1.4" y="1.4" width="17.2" height="17.2" rx="4.4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.4 7.6 9.3 10l-2.9 2.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.8 12.9H14" stroke="#3d7eff" stroke-width="1.6" stroke-linecap="round"/></symbol>
+</svg>
+
+<header class="topbar" id="bar">
+  <div class="wrap">
+    <a class="brand" href="#top"><svg width="21" height="21" aria-hidden="true"><use href="#i-logo"/></svg>Sitekeeper</a>
+    <nav class="nav" aria-label="Sections">
+      <a href="#features"><span data-l="en">Features</span><span data-l="cs">Funkce</span></a>
+      <a href="#deploys"><span data-l="en">Deploys</span><span data-l="cs">Nasazování</span></a>
+      <a href="#claude">Claude</a>
+      <a href="#security"><span data-l="en">Security</span><span data-l="cs">Bezpečnost</span></a>
+      <a href="wiki/"><span data-l="en">Handbook</span><span data-l="cs">Příručka</span></a>
+    </nav>
+    <span class="bar-spacer"></span>
+    <div class="lang" role="group" aria-label="Language / Jazyk">
+      <button type="button" data-lang="en" aria-pressed="true">EN</button>
+      <button type="button" data-lang="cs" aria-pressed="false">CS</button>
+    </div>
+    <a class="btn btn-quiet" href="#download"><svg width="16" height="16" aria-hidden="true"><use href="#i-dl"/></svg><span data-l="en">Download</span><span data-l="cs">Stáhnout</span></a>
+  </div>
+</header>
+
+<main id="top">
+
+<!-- ===== hero ============================================================ -->
+<section class="hero">
+  <div class="wrap">
+    <div class="hero-copy">
+      <p class="eyebrow">
+        <span data-l="en">For Windows · free and open source</span>
+        <span data-l="cs">Pro Windows · zdarma a open source</span>
+      </p>
+      <h1>
+        <span data-l="en">Every server you look after, one double-click away.</span>
+        <span data-l="cs">Každý server, o který se staráte, na jeden dvojklik.</span>
+      </h1>
+      <p class="lede">
+        <span data-l="en">Sitekeeper keeps your logins in an encrypted vault and opens each server as what you need right now: phpMyAdmin already logged in, a real MySQL or SQL Server console, a terminal, or a two-pane file manager that deploys on every save or every git commit.</span>
+        <span data-l="cs">Sitekeeper drží přihlašovací údaje v&nbsp;šifrovaném trezoru a&nbsp;každý server otevře tak, jak ho zrovna potřebujete: phpMyAdmin rovnou přihlášený, skutečnou konzoli MySQL nebo SQL Serveru, terminál, nebo dvoupanelového správce souborů, který nasazuje při každém uložení nebo při každém git commitu.</span>
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary btn-lg" href="download/Sitekeeper-1.14.0-Setup.exe" download>
+          <svg width="18" height="18" aria-hidden="true"><use href="#i-dl"/></svg>
+          <span data-l="en">Download for Windows</span><span data-l="cs">Stáhnout pro Windows</span>
+        </a>
+        <a class="btn btn-text" href="wiki/">
+          <svg width="18" height="18" aria-hidden="true"><use href="#i-book"/></svg>
+          <span data-l="en">Read the handbook</span><span data-l="cs">Přečíst příručku</span>
+        </a>
+      </div>
+      <p class="cta-meta">
+        <span><span data-l="en">Version</span><span data-l="cs">Verze</span> 1.14.0</span><span>204 MB</span><span><span data-l="en">Windows 10 and 11, 64-bit</span><span data-l="cs">Windows 10 a&nbsp;11, 64bitové</span></span>
+      </p>
+    </div>
+
+    <figure class="hero-shot">
+      <div class="win" aria-hidden="true">
+        <div class="win-bar"><svg width="15" height="15"><use href="#i-logo"/></svg>Sitekeeper<span class="caps"><i class="min"></i><i class="max"></i><i class="cls"></i></span></div>
+        <div class="app">
+          <aside class="side">
+            <div class="search"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.6"/><path d="M10.5 10.5 14 14" stroke-linecap="round"/></svg>Search</div>
+            <div class="cat">phpMyAdmin <span>2</span></div>
+            <div class="row"><i class="dot"></i>blog</div>
+            <div class="row"><i class="dot red"></i>shop - database</div>
+            <div class="cat">MySQL <span>1</span></div>
+            <div class="row"><i class="dot"></i>intranet</div>
+            <div class="cat">SSH <span>1</span></div>
+            <div class="row"><i class="dot"></i>home server</div>
+            <div class="cat">Other (FTP/SFTP) <span>3</span></div>
+            <div class="row"><i class="dot red"></i>shop - live</div>
+            <div class="row sel"><i class="dot green"></i>shop - staging</div>
+            <div class="row"><i class="dot"></i>blog - files</div>
+          </aside>
+          <div class="main">
+            <div class="tabs">
+              <span class="tab on"><i class="dot green"></i>shop - staging</span>
+              <span class="tab">blog</span>
+              <span class="tab"><i class="dot red"></i>shop - database</span>
+            </div>
+            <div class="panes">
+              <div class="pane local">
+                <div class="path"><b>Local</b><span class="mono">C:\Projects\shop</span></div>
+                <div class="f"><svg width="14" height="14"><use href="#i-dir"/></svg><span>assets <span class="sync">⟳</span></span><span class="sz"></span></div>
+                <div class="f"><svg width="14" height="14"><use href="#i-dir"/></svg><span>includes</span><span class="sz"></span></div>
+                <div class="f sel"><svg width="14" height="14"><use href="#i-dir"/></svg><span>templates</span><span class="sz">9 files</span></div>
+                <div class="f sel"><svg width="14" height="14"><use href="#i-file"/></svg><span>cart.php</span><span class="sz">14 KB</span></div>
+                <div class="f sel"><svg width="14" height="14"><use href="#i-file"/></svg><span>checkout.php</span><span class="sz">22 KB</span></div>
+                <div class="f sel"><svg width="14" height="14"><use href="#i-file"/></svg><span>index.php</span><span class="sz">3 KB</span></div>
+                <div class="f"><svg width="14" height="14"><use href="#i-file"/></svg><span>.deployignore</span><span class="sz">1 KB</span></div>
+              </div>
+              <div class="pane dest">
+                <div class="path"><b>Server</b><span class="mono">/www/shop</span></div>
+                <div class="f"><svg width="14" height="14"><use href="#i-dir"/></svg><span>assets</span><span class="sz"></span></div>
+                <div class="f"><svg width="14" height="14"><use href="#i-dir"/></svg><span>includes</span><span class="sz"></span></div>
+                <div class="f"><svg width="14" height="14"><use href="#i-dir"/></svg><span>templates</span><span class="sz"></span></div>
+                <div class="f"><svg width="14" height="14"><use href="#i-dir"/></svg><span>uploads</span><span class="sz"></span></div>
+                <div class="f"><svg width="14" height="14"><use href="#i-file"/></svg><span>cart.php</span><span class="sz">13 KB</span></div>
+                <div class="f"><svg width="14" height="14"><use href="#i-file"/></svg><span>checkout.php</span><span class="sz">22 KB</span></div>
+                <div class="f"><svg width="14" height="14"><use href="#i-file"/></svg><span>index.php</span><span class="sz">3 KB</span></div>
+              </div>
+            </div>
+            <div class="actions">
+              <span class="mbtn go">▲ Upload 12 to /www/shop</span>
+              <span class="mbtn">▼ Download</span>
+              <span class="mpill"><i class="dot green"></i>Connected</span>
+            </div>
+            <div class="queue">
+              <div class="q"><span class="mono">templates/product.twig</span><span class="bar"><i style="width:64%"></i></span><span class="pct">64%</span></div>
+              <div class="q done"><span class="mono">cart.php</span><span class="bar"><i style="width:100%"></i></span><span class="pct">done</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <figcaption class="sr-only">
+        <span data-l="en">Sitekeeper's file manager: the connection list on the left, local files and the server side by side, and an Upload button that names its destination.</span>
+        <span data-l="cs">Správce souborů v&nbsp;Sitekeeperu: vlevo seznam připojení, vedle sebe místní soubory a&nbsp;server a&nbsp;tlačítko Upload, které říká, kam nahrává.</span>
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ===== four kinds ====================================================== -->
+<section class="band" id="features">
+  <div class="wrap">
+    <div class="head">
+      <p class="eyebrow"><span data-l="en">One list</span><span data-l="cs">Jeden seznam</span></p>
+      <h2><span data-l="en">Five ways into a server, from one list</span><span data-l="cs">Pět cest na server z&nbsp;jednoho seznamu</span></h2>
+      <p class="lede">
+        <span data-l="en">Save a connection once, with its address, its login and the folder it should open in. Double-click it and you get the tool that kind of server needs. Open as many as you like, in tabs, two side by side.</span>
+        <span data-l="cs">Připojení uložíte jednou, s&nbsp;adresou, přihlášením a&nbsp;složkou, ve které se má otevřít. Dvojklikem pak dostanete nástroj, který k&nbsp;danému druhu serveru patří. Otevřít jich můžete kolik chcete, v&nbsp;kartách, dvě vedle sebe.</span>
+      </p>
+    </div>
+    <div class="grid g5">
+      <article class="card">
+        <span class="ic"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10" cy="10" r="7.2"/><path d="M2.8 10h14.4"/><ellipse cx="10" cy="10" rx="3.4" ry="7.2"/></svg></span>
+        <h3>phpMyAdmin</h3>
+        <p>
+          <span data-l="en">Fills in the login for you and gives every tab its own session, so one server can be open twice. <kbd>Ctrl+D</kbd> clones a tab into the same session.</span>
+          <span data-l="cs">Vyplní přihlášení za vás a&nbsp;každé kartě dá vlastní relaci, takže jeden server můžete mít otevřený dvakrát. <kbd>Ctrl+D</kbd> naklonuje kartu do stejné relace.</span>
+        </p>
+      </article>
+      <article class="card">
+        <span class="ic"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><ellipse cx="10" cy="5.2" rx="6.4" ry="2.6"/><path d="M3.6 5.2v9.6c0 1.44 2.87 2.6 6.4 2.6s6.4-1.16 6.4-2.6V5.2"/><path d="M3.6 10c0 1.44 2.87 2.6 6.4 2.6s6.4-1.16 6.4-2.6"/></svg></span>
+        <h3>MySQL</h3>
+        <p>
+          <span data-l="en">A real <code>mysql&gt;</code> prompt straight to port 3306: result tables, history, <code>\G</code>, Tab completion over your tables. No phpMyAdmin in between.</span>
+          <span data-l="cs">Skutečná výzva <code>mysql&gt;</code> přímo na port 3306: tabulky výsledků, historie, <code>\G</code>, doplňování tabulátorem včetně vašich tabulek. Bez phpMyAdminu mezi tím.</span>
+        </p>
+      </article>
+      <article class="card">
+        <span class="ic"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><ellipse cx="10" cy="5.2" rx="6.4" ry="2.6"/><path d="M3.6 5.2v9.6c0 1.44 2.87 2.6 6.4 2.6s6.4-1.16 6.4-2.6V5.2"/><path d="M3.6 10c0 1.44 2.87 2.6 6.4 2.6s6.4-1.16 6.4-2.6"/></svg></span>
+        <h3>SQL Server</h3>
+        <p>
+          <span data-l="en">The same console against the server SSMS opens. <code>GO</code> ends a batch, and Windows Authentication works without a password stored anywhere.</span>
+          <span data-l="cs">Stejná konzole připojená k&nbsp;serveru, který otevírá SSMS. <code>GO</code> ukončí dávku a&nbsp;ověřování Windows funguje, aniž by se kdekoli ukládalo heslo.</span>
+        </p>
+      </article>
+      <article class="card">
+        <span class="ic"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15V5.6M6 5.6 3.4 8.4M6 5.6 8.6 8.4"/><path d="M13.4 5v9.4M13.4 14.4l-2.6-2.8M13.4 14.4l2.6-2.8"/></svg></span>
+        <h3>SFTP / FTP / FTPS</h3>
+        <p>
+          <span data-l="en">Your disk on the left, the server on the right. Six transfers at once, a queue you can pause, and a terminal on the same login, one shortcut away.</span>
+          <span data-l="cs">Vlevo váš disk, vpravo server. Šest přenosů najednou, fronta, kterou jde pozastavit, a&nbsp;terminál se stejným přihlášením na jednu klávesovou zkratku.</span>
+        </p>
+      </article>
+      <article class="card">
+        <span class="ic"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.4" y="3.6" width="15.2" height="12.8" rx="2.4"/><path d="M5.8 8 8.4 10l-2.6 2"/><path d="M10.4 12.4h3.6"/></svg></span>
+        <h3>SSH</h3>
+        <p>
+          <span data-l="en">Just the terminal. Double-click and you are at the server's prompt, with your key, your SSH agent or a jump host. Servers with no SFTP at all, like a router or a locked-down box, open too.</span>
+          <span data-l="cs">Jen terminál. Dvojklik a&nbsp;jste na příkazové řádce serveru, s&nbsp;vaším klíčem, SSH agentem nebo přes jump host. Otevřou se i&nbsp;servery, které SFTP vůbec nemají, třeba router nebo uzamčený stroj.</span>
+        </p>
+      </article>
+    </div>
+    <p class="note-line">
+      <span class="pill"><span data-l="en">new in 1.14.0</span><span data-l="cs">novinka v&nbsp;1.14.0</span></span>
+      <span>
+        <span data-l="en"><strong>SSH connections</strong> are a type of their own: a terminal and nothing else, with their own heading in the list.</span>
+        <span data-l="cs"><strong>Připojení SSH</strong> jsou samostatný typ: terminál a&nbsp;nic jiného, s&nbsp;vlastním nadpisem v&nbsp;seznamu.</span>
+      </span>
+    </p>
+  </div>
+</section>
+
+<!-- ===== deploy safety ==================================================== -->
+<section class="band alt" id="deploys">
+  <div class="wrap">
+    <div class="head">
+      <p class="eyebrow"><span data-l="en">Safe deploys</span><span data-l="cs">Bezpečné nasazení</span></p>
+      <h2><span data-l="en">Deploy without holding your breath</span><span data-l="cs">Nasazujte bez zatajeného dechu</span></h2>
+      <p class="lede">
+        <span data-l="en">Most deploy accidents are the same four: the wrong server, a half-written file, an overwrite you can't take back, and a sync that sends everything again. Sitekeeper has an answer for each.</span>
+        <span data-l="cs">Většina nehod při nasazování je pořád stejná čtveřice: špatný server, napůl zapsaný soubor, přepis, který nejde vzít zpět, a&nbsp;synchronizace, která pošle všechno znovu. Sitekeeper má odpověď na každou z&nbsp;nich.</span>
+      </p>
+    </div>
+    <div class="grid g4">
+      <article class="card">
+        <p class="tag"><span data-l="en">The wrong server</span><span data-l="cs">Špatný server</span></p>
+        <h3><span data-l="en">Production looks like production</span><span data-l="cs">Produkce vypadá jako produkce</span></h3>
+        <p>
+          <span data-l="en">Mark a connection Production and it carries red wherever it appears. Uploads, deletes, symlink changes and commands on it ask first.</span>
+          <span data-l="cs">Připojení označené jako Production nese červenou všude, kde se objeví. Nahrávání, mazání, změny symlinků i&nbsp;příkazy si na něm nejdřív vyžádají potvrzení.</span>
+        </p>
+      </article>
+      <article class="card">
+        <p class="tag"><span data-l="en">A half-written file</span><span data-l="cs">Napůl zapsaný soubor</span></p>
+        <h3><span data-l="en">Files arrive whole, or not at all</span><span data-l="cs">Soubor dorazí celý, nebo vůbec</span></h3>
+        <p>
+          <span data-l="en">Each upload lands under a scratch name and is renamed into place, so nobody loads half a PHP file in the middle of a deploy.</span>
+          <span data-l="cs">Každý soubor se nahraje pod dočasným názvem a&nbsp;teprve pak se přejmenuje na své místo, takže uprostřed nasazení nikdo nenačte půlku PHP souboru.</span>
+        </p>
+      </article>
+      <article class="card">
+        <p class="tag"><span data-l="en">An overwrite you regret</span><span data-l="cs">Přepis, kterého litujete</span></p>
+        <h3><span data-l="en">Every overwrite can be undone</span><span data-l="cs">Každý přepis jde vrátit</span></h3>
+        <p>
+          <span data-l="en">Whatever an upload replaces is copied aside first. <kbd>Ctrl+Z</kbd> puts it back, and History lists every overwrite with a Restore button.</span>
+          <span data-l="cs">Co nahrávání přepíše, to se nejdřív odloží stranou. <kbd>Ctrl+Z</kbd> to vrátí a&nbsp;okno History ukáže každý přepis s&nbsp;tlačítkem Restore.</span>
+        </p>
+      </article>
+      <article class="card">
+        <p class="tag"><span data-l="en">A sync that sends everything</span><span data-l="cs">Synchronizace, která pošle všechno</span></p>
+        <h3><span data-l="en">Compared by content, not by date</span><span data-l="cs">Porovnává obsah, ne datum</span></h3>
+        <p>
+          <span data-l="en">A fresh clone or a colleague's deploy changes every timestamp and not one byte. Sitekeeper hashes both sides and sends only what really differs.</span>
+          <span data-l="cs">Čerstvý clone nebo nasazení od kolegy změní všechna časová razítka, ale ani jeden bajt. Sitekeeper spočítá hashe na obou stranách a&nbsp;pošle jen to, co se opravdu liší.</span>
+        </p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ===== synced folders ==================================================== -->
+<section class="band" id="sync">
+  <div class="wrap split">
+    <div>
+      <p class="eyebrow"><span data-l="en">Synced folders</span><span data-l="cs">Synchronizované složky</span></p>
+      <h2><span data-l="en">Your folder, kept deployed</span><span data-l="cs">Vaše složka, pořád nasazená</span></h2>
+      <p class="lede">
+        <span data-l="en">Right-click a local folder, choose <em>Sync folder</em>, and pick when it goes up: on every save, or on every git commit. A commit means “this is the tree I want live”, so Sitekeeper waits for one, compares the whole tree with the server and uploads only what differs.</span>
+        <span data-l="cs">Klikněte pravým tlačítkem na místní složku, zvolte <em>Sync folder</em> a&nbsp;vyberte, kdy se má nahrávat: při každém uložení, nebo při každém git commitu. Commit znamená „tohle je stav, který chci mít venku“, takže Sitekeeper na něj počká, porovná celý strom se serverem a&nbsp;nahraje jen to, co se liší.</span>
+      </p>
+      <ul class="points">
+        <li>
+          <span data-l="en"><strong>Six connections at once</strong>, up to 16. Small-file deploys are bound by round trips, not bandwidth, so the time divides by the number of connections.</span>
+          <span data-l="cs"><strong>Šest spojení najednou</strong>, až 16. Nasazení malých souborů brzdí cesty tam a&nbsp;zpět, ne šířka pásma, takže se čas dělí počtem spojení.</span>
+        </li>
+        <li>
+          <span data-l="en"><strong><code>.deployignore</code></strong> with full gitignore syntax. Right-click a file and choose <em>Never deploy</em>, and the rule is written for you.</span>
+          <span data-l="cs"><strong><code>.deployignore</code></strong> s&nbsp;plnou syntaxí gitignore. Klikněte pravým tlačítkem na soubor, zvolte <em>Never deploy</em> a&nbsp;pravidlo se zapíše za vás.</span>
+        </li>
+        <li>
+          <span data-l="en"><strong>Publish from git history</strong>: send any file as it was at any commit, without checking anything out.</span>
+          <span data-l="cs"><strong>Publikování z&nbsp;historie gitu</strong>: pošlete libovolný soubor ve stavu z&nbsp;libovolného commitu, bez checkoutu.</span>
+        </li>
+        <li>
+          <span data-l="en"><strong>Edit in VS Code</strong>: open a remote file and every save goes straight back to the server.</span>
+          <span data-l="cs"><strong>Úpravy ve VS Code</strong>: otevřete vzdálený soubor a&nbsp;každé uložení jde rovnou zpět na server.</span>
+        </li>
+      </ul>
+    </div>
+    <figure style="margin:0">
+      <div class="win" aria-hidden="true">
+        <div class="win-bar">Compare<span class="caps"><i class="cls"></i></span></div>
+        <div class="cmp-head"><span class="mono">C:\Projects\shop</span><span class="arrow">⇄</span><span class="mono">/www/shop</span></div>
+        <div class="cmp">
+          <div class="c same"><i class="k"></i><span class="mk same">=</span><span class="mono">assets/</span><span class="why"></span></div>
+          <div class="c"><i class="k on"></i><span class="mk">≠</span><span class="mono">cart.php</span><span class="why">14 KB</span></div>
+          <div class="c"><i class="k on"></i><span class="mk">→</span><span class="mono">templates/product.twig</span><span class="why">4 KB</span></div>
+          <div class="c same"><i class="k"></i><span class="mk same">=</span><span class="mono">checkout.php</span><span class="why"></span></div>
+          <div class="c same"><i class="k"></i><span class="mk same">=</span><span class="mono">includes/</span><span class="why"></span></div>
+          <div class="c"><i class="k"></i><span class="mk">←</span><span class="mono">uploads/2026/10/</span><span class="why">31 files</span></div>
+          <div class="c same"><i class="k"></i><span class="mk same">=</span><span class="mono">index.php</span><span class="why"></span></div>
+        </div>
+        <div class="cmp-foot">
+          <span class="legend">= same · ≠ differs · → local only · ← server only</span>
+          <span class="mbtn go">▲ Upload 2</span>
+        </div>
+      </div>
+      <figcaption class="sr-only">
+        <span data-l="en">A comparison of a local folder with the server: identical files marked =, changed ones ≠, new ones →, and files only on the server ←.</span>
+        <span data-l="cs">Porovnání místní složky se serverem: shodné soubory označené =, změněné ≠, nové → a&nbsp;soubory jen na serveru ←.</span>
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ===== Claude ============================================================ -->
+<section class="band alt" id="claude">
+  <div class="wrap split flip">
+    <div>
+      <p class="eyebrow"><span data-l="en">Claude, via MCP</span><span data-l="cs">Claude přes MCP</span></p>
+      <h2><span data-l="en">Let Claude work on your servers, on your terms</span><span data-l="cs">Pusťte Claude ke svým serverům, za vašich podmínek</span></h2>
+      <p class="lede">
+        <span data-l="en">Sitekeeper comes with an MCP server, so Claude Code and Claude Desktop can browse, deploy to and query the servers you already saved. The passwords stay in the vault; Claude never sees them. It starts read-only, and anything more is a tick in <em>Tools ▸ Connect Claude</em>, with live sites granted one at a time.</span>
+        <span data-l="cs">Sitekeeper obsahuje MCP server, takže Claude Code i&nbsp;Claude Desktop mohou procházet, nasazovat a&nbsp;dotazovat servery, které už máte uložené. Hesla zůstávají v&nbsp;trezoru a&nbsp;Claude je nikdy neuvidí. Na začátku smí jen číst; cokoli dalšího je zaškrtávací políčko v&nbsp;<em>Tools ▸ Connect Claude</em> a&nbsp;ostré weby se povolují po jednom.</span>
+      </p>
+      <ul class="points">
+        <li>
+          <span data-l="en"><strong>You see what it does.</strong> Its uploads join your transfer queue and its queries land in the SQL console you have open, marked as Claude's.</span>
+          <span data-l="cs"><strong>Vidíte, co dělá.</strong> Jeho nahrávání se řadí do vaší fronty přenosů a&nbsp;jeho dotazy se objevují v&nbsp;otevřené SQL konzoli, označené jako jeho.</span>
+        </li>
+        <li>
+          <span data-l="en"><strong>You can take it back.</strong> What it overwrites or deletes goes to the same restore points as your own changes.</span>
+          <span data-l="cs"><strong>Můžete to vzít zpět.</strong> Co přepíše nebo smaže, jde do stejných bodů obnovy jako vaše vlastní změny.</span>
+        </li>
+        <li>
+          <span data-l="en"><strong>It answers the awkward questions.</strong> “Why can't PHP write here?” is one call: it reads the owner and mode of the folder and every folder above it.</span>
+          <span data-l="cs"><strong>Odpoví i&nbsp;na nepříjemné otázky.</strong> „Proč sem PHP nemůže zapisovat?“ je jedno volání: přečte vlastníka a&nbsp;oprávnění složky i&nbsp;všech složek nad ní.</span>
+        </li>
+      </ul>
+    </div>
+    <figure style="margin:0">
+      <div class="win" aria-hidden="true">
+        <div class="win-bar">Connect Claude<span class="caps"><i class="cls"></i></span></div>
+        <div class="grants">
+          <div class="cmd">claude mcp add sitekeeper -- …\sitekeeper-mcp.exe</div>
+          <div class="grp">
+            <b>What Claude may do</b>
+            <div class="hint">Everything is read-only until ticked.</div>
+            <div class="chk on"><i class="k on"></i>Upload files and create folders</div>
+            <div class="chk"><i class="k"></i>Delete files and folders</div>
+            <div class="chk"><i class="k"></i>Run SQL that changes data</div>
+            <div class="chk"><i class="k"></i>Run commands on the server</div>
+          </div>
+          <div class="grp">
+            <b>Connections Claude may use</b>
+            <div class="chk"><i class="k"></i>Every connection, including ones added later</div>
+            <div class="chk on"><i class="k on"></i>shop - staging</div>
+            <div class="chk on"><i class="k on"></i>shop - live<span class="sp"></span><span class="badge">PRODUCTION</span><i class="k"></i>Let Claude act on it</div>
+            <div class="chk"><i class="k"></i>blog</div>
+          </div>
+        </div>
+      </div>
+      <figcaption class="sr-only">
+        <span data-l="en">The Connect Claude window: four permission boxes, read-only until ticked, and a production connection that needs its own grant.</span>
+        <span data-l="cs">Okno Connect Claude: čtyři políčka oprávnění, bez zaškrtnutí jen čtení, a&nbsp;produkční připojení, které potřebuje vlastní povolení.</span>
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ===== security ========================================================== -->
+<section class="band" id="security">
+  <div class="wrap">
+    <div class="head">
+      <p class="eyebrow"><span data-l="en">Security</span><span data-l="cs">Bezpečnost</span></p>
+      <h2><span data-l="en">Your passwords stay on your PC</span><span data-l="cs">Hesla zůstávají ve vašem počítači</span></h2>
+    </div>
+    <div class="grid g3">
+      <article class="card">
+        <h3><span data-l="en">An encrypted vault</span><span data-l="cs">Šifrovaný trezor</span></h3>
+        <p>
+          <span data-l="en">Every credential is encrypted with a key derived from your master password (PBKDF2-HMAC-SHA256). Nothing is stored as plain text.</span>
+          <span data-l="cs">Každý přihlašovací údaj je zašifrovaný klíčem odvozeným z&nbsp;hlavního hesla (PBKDF2-HMAC-SHA256). Nic se neukládá jako čitelný text.</span>
+        </p>
+      </article>
+      <article class="card">
+        <h3><span data-l="en">Or no password at all</span><span data-l="cs">Nebo úplně bez hesla</span></h3>
+        <p>
+          <span data-l="en">Rather not be asked? Seal the key to your Windows account with DPAPI instead. The files stay encrypted either way.</span>
+          <span data-l="cs">Nechcete heslo zadávat? Klíč můžete místo toho svázat se svým účtem Windows přes DPAPI. Soubory zůstanou zašifrované tak i&nbsp;tak.</span>
+        </p>
+      </article>
+      <article class="card">
+        <h3><span data-l="en">It locks itself</span><span data-l="cs">Zamkne se sám</span></h3>
+        <p>
+          <span data-l="en">After 15 minutes idle the key is wiped from memory and the cached copy is cleared. Step away safely.</span>
+          <span data-l="cs">Po 15 minutách nečinnosti se klíč vymaže z&nbsp;paměti i&nbsp;z&nbsp;mezipaměti. Od počítače můžete klidně odejít.</span>
+        </p>
+      </article>
+      <article class="card">
+        <h3><span data-l="en">No account, no cloud</span><span data-l="cs">Bez účtu a&nbsp;bez cloudu</span></h3>
+        <p>
+          <span data-l="en">No sign-up, no sync service, no telemetry. Sitekeeper connects where you point it and nowhere else.</span>
+          <span data-l="cs">Žádná registrace, žádná synchronizační služba, žádná telemetrie. Sitekeeper se připojuje tam, kam ho pošlete, a&nbsp;nikam jinam.</span>
+        </p>
+      </article>
+      <article class="card">
+        <h3><span data-l="en">Host keys are checked</span><span data-l="cs">Klíče serverů se kontrolují</span></h3>
+        <p>
+          <span data-l="en">An SSH or SFTP server's key is remembered the first time you connect. If it ever changes, the connection is refused, not trusted.</span>
+          <span data-l="cs">Klíč serveru SSH nebo SFTP si Sitekeeper zapamatuje při prvním připojení. Když se někdy změní, spojení odmítne, místo aby mu věřil.</span>
+        </p>
+      </article>
+      <article class="card">
+        <h3><span data-l="en">Portable, still encrypted</span><span data-l="cs">Přenosné, a&nbsp;pořád šifrované</span></h3>
+        <p>
+          <span data-l="en">Take your connections to another PC as an <code>.mrx</code> file, locked with a passphrase you choose.</span>
+          <span data-l="cs">Připojení přenesete na jiný počítač jako soubor <code>.mrx</code>, zamčený heslem, které si sami zvolíte.</span>
+        </p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ===== moving in ========================================================= -->
+<section class="band alt" id="switch">
+  <div class="wrap">
+    <div class="head">
+      <p class="eyebrow"><span data-l="en">Moving in</span><span data-l="cs">Přechod</span></p>
+      <h2><span data-l="en">Bring what you already have</span><span data-l="cs">Vezměte si s&nbsp;sebou, co už máte</span></h2>
+    </div>
+    <div class="grid g3">
+      <article class="card">
+        <h3><span data-l="en">Coming from WinSCP?</span><span data-l="cs">Přecházíte z&nbsp;WinSCP?</span></h3>
+        <p>
+          <span data-l="en"><em>File ▸ Import from WinSCP or a URL list</em> finds your sessions where WinSCP keeps them, in the registry or in <code>WinSCP.ini</code>, passwords included. A plain list of <code>sftp://user:pass@host</code> lines works too.</span>
+          <span data-l="cs"><em>File ▸ Import from WinSCP or a URL list</em> najde vaše relace tam, kde je WinSCP drží, v&nbsp;registru nebo ve <code>WinSCP.ini</code>, i&nbsp;s&nbsp;hesly. Funguje i&nbsp;prostý seznam řádků <code>sftp://user:pass@host</code>.</span>
+        </p>
+      </article>
+      <article class="card">
+        <h3><span data-l="en">Coming from MySQL Runner?</span><span data-l="cs">Přecházíte z&nbsp;MySQL Runneru?</span></h3>
+        <p>
+          <span data-l="en">Sitekeeper is its new name. Install it and your connections, settings and sync rules come across on first launch, with no extra password prompt. The installer offers to remove the old app.</span>
+          <span data-l="cs">Sitekeeper je jeho nové jméno. Po instalaci se připojení, nastavení i&nbsp;pravidla synchronizace při prvním spuštění přenesou sama, bez dalšího ptaní na heslo. Instalátor nabídne odebrání staré aplikace.</span>
+        </p>
+      </article>
+      <article class="card">
+        <h3><span data-l="en">Run a hosting company?</span><span data-l="cs">Provozujete hosting?</span></h3>
+        <p>
+          <span data-l="en">Put an <em>Open in Sitekeeper</em> button next to each account in your control panel. One click and the connection is in your customer's vault, with no password in the link.</span>
+          <span data-l="cs">Přidejte do zákaznického panelu ke každému účtu tlačítko <em>Open in Sitekeeper</em>. Jedno kliknutí a&nbsp;připojení je v&nbsp;trezoru vašeho zákazníka, aniž by odkaz nesl heslo.</span>
+        </p>
+        <p style="margin-top:14px"><a href="wiki/#hosts-why"><span data-l="en">Read the integration guide</span><span data-l="cs">Návod k&nbsp;integraci</span> →</a></p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ===== questions ========================================================= -->
+<section class="band" id="faq">
+  <div class="wrap">
+    <div class="head">
+      <p class="eyebrow"><span data-l="en">Questions</span><span data-l="cs">Otázky</span></p>
+      <h2><span data-l="en">Before you install</span><span data-l="cs">Než začnete instalovat</span></h2>
+    </div>
+    <div class="faq">
+      <details>
+        <summary><span data-l="en">Is Sitekeeper free?</span><span data-l="cs">Je Sitekeeper zdarma?</span></summary>
+        <p>
+          <span data-l="en">Yes. It is open source under the MIT licence, with no account to create and no trial period.</span>
+          <span data-l="cs">Ano. Je to open source pod licencí MIT, bez zakládání účtu a&nbsp;bez zkušební doby.</span>
+        </p>
+      </details>
+      <details>
+        <summary><span data-l="en">Does it run on macOS or Linux?</span><span data-l="cs">Běží na macOS nebo Linuxu?</span></summary>
+        <p>
+          <span data-l="en">This download is for 64-bit Windows 10 and 11.</span>
+          <span data-l="cs">Tento instalátor je pro 64bitové Windows 10 a&nbsp;11.</span>
+        </p>
+      </details>
+      <details>
+        <summary><span data-l="en">Where are my passwords stored?</span><span data-l="cs">Kde jsou uložená moje hesla?</span></summary>
+        <p>
+          <span data-l="en">On your PC, encrypted, in <code>%APPDATA%\Sitekeeper</code>. They leave it only if you export them yourself, into a passphrase-protected <code>.mrx</code> file.</span>
+          <span data-l="cs">Ve vašem počítači, zašifrovaná, ve složce <code>%APPDATA%\Sitekeeper</code>. Ven se dostanou jen tehdy, když je sami vyexportujete do souboru <code>.mrx</code> chráněného heslem.</span>
+        </p>
+      </details>
+      <details>
+        <summary><span data-l="en">Do I still need WinSCP, PuTTY or a phpMyAdmin bookmark?</span><span data-l="cs">Budu ještě potřebovat WinSCP, PuTTY nebo záložku na phpMyAdmin?</span></summary>
+        <p>
+          <span data-l="en">Not for day-to-day work. The file panes, the terminal and the phpMyAdmin login are built in. If you prefer your own tools, a right-click hands any connection to PuTTY, Windows Terminal, ssh.exe or WSL.</span>
+          <span data-l="cs">Na běžnou práci ne. Souborové panely, terminál i&nbsp;přihlášení do phpMyAdminu jsou přímo v&nbsp;aplikaci. Pokud máte radši své nástroje, pravým tlačítkem předáte libovolné připojení do PuTTY, Windows Terminalu, ssh.exe nebo WSL.</span>
+        </p>
+      </details>
+      <details>
+        <summary><span data-l="en">What can Claude do with my servers?</span><span data-l="cs">Co může Claude s&nbsp;mými servery dělat?</span></summary>
+        <p>
+          <span data-l="en">Only what you tick in <em>Tools ▸ Connect Claude</em>, only on the connections you choose, and never with the passwords in view. Until you tick something, it can only read. The ticks take effect at once, with nothing to restart.</span>
+          <span data-l="cs">Jen to, co zaškrtnete v&nbsp;<em>Tools ▸ Connect Claude</em>, jen na připojeních, která vyberete, a&nbsp;hesla přitom nikdy neuvidí. Dokud nic nezaškrtnete, smí jen číst. Změny platí okamžitě, nic se nemusí restartovat.</span>
+        </p>
+      </details>
+      <details>
+        <summary><span data-l="en">Why does Windows warn me about the installer?</span><span data-l="cs">Proč mě Windows před instalátorem varují?</span></summary>
+        <p>
+          <span data-l="en">The installer is not code-signed yet, so SmartScreen may say “Windows protected your PC”. Choose <strong>More info</strong>, then <strong>Run anyway</strong>. To be sure the file is the one published here, compare its SHA-256 with the one in the download box: in PowerShell, <code>Get-FileHash .\Sitekeeper-1.14.0-Setup.exe</code>.</span>
+          <span data-l="cs">Instalátor zatím není digitálně podepsaný, takže SmartScreen může hlásit „Systém Windows ochránil váš počítač“. Zvolte <strong>Další informace</strong> a&nbsp;potom <strong>Přesto spustit</strong>. Že jde o&nbsp;soubor zveřejněný tady, ověříte porovnáním jeho SHA-256 s&nbsp;hodnotou u&nbsp;tlačítka ke stažení: v&nbsp;PowerShellu <code>Get-FileHash .\Sitekeeper-1.14.0-Setup.exe</code>.</span>
+        </p>
+      </details>
+      <details>
+        <summary><span data-l="en">How do I update?</span><span data-l="cs">Jak aktualizovat?</span></summary>
+        <p>
+          <span data-l="en">Download the new installer and run it over the old version. Your connections and settings live in <code>%APPDATA%\Sitekeeper</code>, not in the program folder, so they stay exactly where they are.</span>
+          <span data-l="cs">Stáhněte nový instalátor a&nbsp;spusťte ho přes starou verzi. Připojení a&nbsp;nastavení jsou ve složce <code>%APPDATA%\Sitekeeper</code>, ne ve složce programu, takže zůstanou přesně tam, kde jsou.</span>
+        </p>
+      </details>
+    </div>
+  </div>
+</section>
+
+<!-- ===== get it ============================================================ -->
+<section class="band alt" id="download">
+  <div class="wrap">
+    <div class="head">
+      <p class="eyebrow"><span data-l="en">Get started</span><span data-l="cs">Začínáme</span></p>
+      <h2><span data-l="en">Three steps to your first connection</span><span data-l="cs">Tři kroky k&nbsp;prvnímu připojení</span></h2>
+    </div>
+    <div class="grid g3 steps">
+      <div class="step">
+        <h3><span data-l="en">Download and run the installer</span><span data-l="cs">Stáhněte a&nbsp;spusťte instalátor</span></h3>
+        <p>
+          <span data-l="en">It installs into Program Files and asks for administrator rights once.</span>
+          <span data-l="cs">Nainstaluje se do Program Files a&nbsp;jednou si řekne o&nbsp;oprávnění správce.</span>
+        </p>
+      </div>
+      <div class="step">
+        <h3><span data-l="en">Choose how the vault locks</span><span data-l="cs">Zvolte, jak se trezor zamyká</span></h3>
+        <p>
+          <span data-l="en">With a master password, or with none and the key held by your Windows account.</span>
+          <span data-l="cs">Hlavním heslem, nebo bez hesla s&nbsp;klíčem, který drží váš účet Windows.</span>
+        </p>
+      </div>
+      <div class="step">
+        <h3><span data-l="en">Add a server, double-click it</span><span data-l="cs">Přidejte server a&nbsp;dvakrát na něj klikněte</span></h3>
+        <p>
+          <span data-l="en">Click <strong>Add</strong> and fill in what it asks for, or import everything from WinSCP at once.</span>
+          <span data-l="cs">Klikněte na <strong>Add</strong> a&nbsp;vyplňte, na co se ptá, nebo naimportujte všechno z&nbsp;WinSCP najednou.</span>
+        </p>
+      </div>
+    </div>
+
+    <div class="dl">
+      <div class="dl-main">
+        <p class="eyebrow"><span data-l="en">Latest version</span><span data-l="cs">Nejnovější verze</span></p>
+        <h2>Sitekeeper 1.14.0</h2>
+        <a class="btn btn-primary btn-lg" href="download/Sitekeeper-1.14.0-Setup.exe" download>
+          <svg width="18" height="18" aria-hidden="true"><use href="#i-dl"/></svg>
+          <span data-l="en">Download for Windows</span><span data-l="cs">Stáhnout pro Windows</span>
+        </a>
+        <dl class="facts">
+          <dt><span data-l="en">File</span><span data-l="cs">Soubor</span></dt>
+          <dd class="mono">Sitekeeper-1.14.0-Setup.exe</dd>
+          <dt><span data-l="en">Size</span><span data-l="cs">Velikost</span></dt>
+          <dd>204 MB</dd>
+          <dt><span data-l="en">Released</span><span data-l="cs">Vydáno</span></dt>
+          <dd><span data-l="en">25 November 2026</span><span data-l="cs">25. listopadu 2026</span></dd>
+          <dt><span data-l="en">Requires</span><span data-l="cs">Požadavky</span></dt>
+          <dd><span data-l="en">Windows 10 or 11, 64-bit</span><span data-l="cs">Windows 10 nebo 11, 64bitové</span></dd>
+          <dt><span data-l="en">Licence</span><span data-l="cs">Licence</span></dt>
+          <dd><span data-l="en">MIT, free</span><span data-l="cs">MIT, zdarma</span></dd>
+          <dt>SHA-256</dt>
+          <dd class="hash"><code id="sha">BF6DFF4E1C97759C76CB264F2755BD897892B66D6BB845EDF01E975BDBBD89CF</code><button class="copy" type="button" data-copy="#sha"><span data-l="en">Copy</span><span data-l="cs">Kopírovat</span></button></dd>
+        </dl>
+        <p class="warn">
+          <span data-l="en"><strong>Windows may warn you.</strong> The installer is not code-signed yet, so SmartScreen can say it “protected your PC”. Choose <strong>More info</strong>, then <strong>Run anyway</strong>, and check the SHA-256 above if you want to be sure.</span>
+          <span data-l="cs"><strong>Windows vás možná varují.</strong> Instalátor zatím není digitálně podepsaný, takže SmartScreen může hlásit, že „ochránil váš počítač“. Zvolte <strong>Další informace</strong> a&nbsp;potom <strong>Přesto spustit</strong>; pro jistotu můžete porovnat SHA-256 výše.</span>
+        </p>
+      </div>
+      <div class="dl-new">
+        <p class="eyebrow"><span data-l="en">What's new in 1.14.0</span><span data-l="cs">Co je nového v&nbsp;1.14.0</span></p>
+        <h3><span data-l="en">SSH connections: a terminal, and nothing else</span><span data-l="cs">Připojení SSH: terminál a&nbsp;nic jiného</span></h3>
+        <ul>
+          <li>
+            <span data-l="en"><strong>SSH (terminal)</strong> is a connection type of its own. Double-click opens the shell; there is no file manager to get past first.</span>
+            <span data-l="cs"><strong>SSH (terminál)</strong> je samostatný typ připojení. Dvojklik otevře příkazovou řádku, žádný správce souborů, přes který by se muselo projít.</span>
+          </li>
+          <li>
+            <span data-l="en"><strong>Logs in the way SFTP does:</strong> private key, SSH agent, jump host, ProxyCommand and the host-key check, plus a folder to start in.</span>
+            <span data-l="cs"><strong>Přihlašuje se stejně jako SFTP:</strong> privátní klíč, SSH agent, jump host, ProxyCommand i&nbsp;kontrola klíče serveru, navíc složka, ve které začít.</span>
+          </li>
+          <li>
+            <span data-l="en"><strong>No SFTP needed.</strong> A router, a switch or a locked-down server that only gives you a shell opens like any other.</span>
+            <span data-l="cs"><strong>SFTP není potřeba.</strong> Router, switch nebo uzamčený server, který dává jen příkazovou řádku, se otevře jako každý jiný.</span>
+          </li>
+          <li>
+            <span data-l="en"><strong>Test connection</strong> logs in and proves a command runs. <code>ssh://</code> addresses now import as SSH, and Claude's <code>run_command</code> works on them.</span>
+            <span data-l="cs"><strong>Test connection</strong> se přihlásí a&nbsp;ověří, že příkaz projde. Adresy <code>ssh://</code> se teď importují jako SSH a&nbsp;<code>run_command</code> pro Claude na nich funguje.</span>
+          </li>
+        </ul>
+        <p class="more"><a href="wiki/"><span data-l="en">Everything Sitekeeper does, in the handbook</span><span data-l="cs">Všechno, co Sitekeeper umí, najdete v&nbsp;příručce</span> →</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Sitekeeper 1.14.0 ·<span data-l="en">MIT licensed</span><span data-l="cs">licence MIT</span> · <a href="https://rapl-group.eu/">RAPL Group, s.r.o.</a></span>
+    <nav aria-label="Footer">
+      <a href="wiki/"><span data-l="en">Handbook</span><span data-l="cs">Příručka</span></a>
+      <a href="wiki/#hosts-why"><span data-l="en">For hosting providers</span><span data-l="cs">Pro poskytovatele hostingu</span></a>
+      <a href="download/"><span data-l="en">Latest installer</span><span data-l="cs">Nejnovější instalátor</span></a>
+      <a href="assets/fonts/OFL.txt"><span data-l="en">Font licences</span><span data-l="cs">Licence písem</span></a>
+    </nav>
+  </div>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+  var KEY = "sitekeeper.site.lang";
+  var TEXT = {
+    en: {
+      title: "Sitekeeper - every server you look after, one double-click away",
+      description: "Sitekeeper keeps your server logins in an encrypted vault and opens each one as a logged-in phpMyAdmin tab, a MySQL or SQL Server console, a terminal, or a two-pane file manager that deploys on every save or git commit. Free for Windows.",
+      copied: "Copied"
+    },
+    cs: {
+      title: "Sitekeeper - každý server, o který se staráte, na jeden dvojklik",
+      description: "Sitekeeper drží přihlašovací údaje k serverům v šifrovaném trezoru a otevře každý jako přihlášený phpMyAdmin, konzoli MySQL nebo SQL Serveru, terminál, nebo dvoupanelového správce souborů, který nasazuje při každém uložení či git commitu. Zdarma pro Windows.",
+      copied: "Zkopírováno"
+    }
+  };
+  var root = document.documentElement;
+  var desc = document.querySelector('meta[name="description"]');
+  var buttons = document.querySelectorAll(".lang [data-lang]");
+
+  function apply(lang) {
+    root.lang = lang;
+    document.title = TEXT[lang].title;
+    desc.setAttribute("content", TEXT[lang].description);
+    Array.prototype.forEach.call(buttons, function (b) {
+      b.setAttribute("aria-pressed", String(b.getAttribute("data-lang") === lang));
+    });
+  }
+  Array.prototype.forEach.call(buttons, function (b) {
+    b.addEventListener("click", function () {
+      var lang = b.getAttribute("data-lang");
+      try { localStorage.setItem(KEY, lang); } catch (e) {}
+      apply(lang);
+    });
+  });
+  apply(root.lang === "cs" ? "cs" : "en");
+
+  /* the bar gets its rule once the page moves under it */
+  var bar = document.getElementById("bar");
+  function onScroll() { bar.classList.toggle("scrolled", window.scrollY > 4); }
+  window.addEventListener("scroll", onScroll, { passive: true });
+  onScroll();
+
+  /* copy the checksum */
+  Array.prototype.forEach.call(document.querySelectorAll("[data-copy]"), function (btn) {
+    btn.addEventListener("click", function () {
+      var text = document.querySelector(btn.getAttribute("data-copy")).textContent.trim();
+      var done = function () {
+        var was = btn.innerHTML;
+        btn.textContent = TEXT[root.lang === "cs" ? "cs" : "en"].copied;
+        setTimeout(function () { btn.innerHTML = was; }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function () {});
+      }
+    });
+  });
+}());
+</script>
+
+</body>
+</html>

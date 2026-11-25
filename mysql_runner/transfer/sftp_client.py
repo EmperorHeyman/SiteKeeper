@@ -207,9 +207,16 @@ class SFTPFileSystem(RemoteFS):
         host_key_mode: str = hostkeys.AUTO,
         jump: "JumpHost | None" = None,
         proxy_command: str = "",
+        require_sftp: bool = True,
     ) -> None:
         self._host = host
         self._port = port or 22
+        #: False for an SSH connection: the login is the point, and a server
+        #: that gives the account a shell but runs no SFTP subsystem for it -
+        #: a router, a switch, a locked-down box - is still a server it can
+        #: open. The file operations then fail with NOT_CONNECTED, the way
+        #: they would on any session that has none.
+        self._require_sftp = require_sftp
         self._username = username
         self._password = password
         self._key_path = private_key_path
@@ -250,14 +257,20 @@ class SFTPFileSystem(RemoteFS):
         try:
             if transport is None:
                 raise TransferError("The SSH transport closed during login.")
-            self._sftp = paramiko.SFTPClient.from_transport(
-                transport, window_size=WINDOW_SIZE
-            )
-            if self._sftp is None:
+            try:
+                self._sftp = paramiko.SFTPClient.from_transport(
+                    transport, window_size=WINDOW_SIZE
+                )
+            except (paramiko.SSHException, OSError):
+                if self._require_sftp:
+                    raise
+                self._sftp = None
+            if self._sftp is None and self._require_sftp:
                 raise TransferError("The server refused to open an SFTP session.")
-            channel = self._sftp.get_channel()
-            if channel is not None:
-                channel.settimeout(IDLE_TIMEOUT)
+            if self._sftp is not None:
+                channel = self._sftp.get_channel()
+                if channel is not None:
+                    channel.settimeout(IDLE_TIMEOUT)
         except TransferError:
             client.close()
             raise
@@ -266,10 +279,16 @@ class SFTPFileSystem(RemoteFS):
             raise TransferError(_describe(exc)) from exc
 
         self._client = client
+        banner = transport.remote_version or ""
+        if self._sftp is None:
+            # A shell-only login: running commands is all this session does.
+            self._caps = (
+                frozenset({Capability.EXEC}) if self._shell_works() else frozenset()
+            )
+            return f"SSH connected to {self._host}:{self._port}. {banner}".strip()
         self._caps = _CAPABILITIES
         if not self._shell_works():
             self._caps = _CAPABILITIES - {Capability.EXEC}
-        banner = transport.remote_version or ""
         return f"SFTP connected to {self._host}:{self._port}. {banner}".strip()
 
     # ----- getting there --------------------------------------------------
@@ -390,13 +409,18 @@ class SFTPFileSystem(RemoteFS):
         The transport flag flips the moment Paramiko's reader thread sees the
         connection die, so the common case costs nothing; the ``realpath``
         round trip catches a session that is up but no longer serving SFTP.
+        A shell-only session never had SFTP, so the transport is its answer.
         """
         client, sftp = self._client, self._sftp
-        if client is None or sftp is None:
+        if client is None:
+            return False
+        if sftp is None and self._require_sftp:
             return False
         transport = client.get_transport()
         if transport is None or not transport.is_active():
             return False
+        if sftp is None:
+            return True
         try:
             sftp.normalize(".")
         except Exception:

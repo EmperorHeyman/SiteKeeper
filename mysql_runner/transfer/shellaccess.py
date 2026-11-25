@@ -10,6 +10,7 @@ not about the machine at the other end.
 
 So the shell is resolved from the profile rather than from the live session:
 
+* **SSH** is nothing but a shell, on its own port.
 * **SFTP** shells on its own port. Nothing to decide.
 * **FTP and FTPS** borrow SSH on the same host, same username, same password,
   on :data:`DEFAULT_SSH_PORT` unless the profile names another.
@@ -37,12 +38,12 @@ DEFAULT_SSH_PORT = 22
 def has_shell(profile: ServerProfile) -> bool:
     """Whether a terminal is possible for this connection at all.
 
-    True for every file-transfer profile - which is the change: an FTP
-    connection is a server you can get a shell on, not a protocol that has
-    none. Whether the *login* works is the server's answer to give, not
-    something to guess at from here.
+    True for an SSH profile, whose whole point is the shell, and for every
+    file-transfer profile - an FTP connection is a server you can get a
+    shell on, not a protocol that has none. Whether the *login* works is the
+    server's answer to give, not something to guess at from here.
     """
-    return profile.kind.is_transfer
+    return profile.kind.is_transfer or profile.kind == ConnectionKind.SSH
 
 
 def borrows_credentials(profile: ServerProfile) -> bool:
@@ -56,7 +57,7 @@ def borrows_credentials(profile: ServerProfile) -> bool:
 
 def shell_port(profile: ServerProfile) -> int:
     """The port this connection's shell answers on."""
-    if profile.kind == ConnectionKind.SFTP:
+    if profile.kind.speaks_ssh:
         return profile.effective_port
     return profile.ssh_port or DEFAULT_SSH_PORT
 
@@ -66,9 +67,13 @@ def shell_profile(profile: ServerProfile) -> ServerProfile:
 
     A copy rather than a mutation, and an ordinary :class:`ServerProfile`
     rather than a new kind of object, so everything that already knows how to
-    open an SFTP session - the app's ConnectionSpec, the MCP server's own
+    open an SSH session - the app's ConnectionSpec, the MCP server's own
     backend builder - opens this one with no special case anywhere.
+
+    A borrowed shell is described as SSH, not SFTP: a shell needs a login
+    and nothing more, and plenty of servers that give an account a shell do
+    not run the SFTP subsystem for it.
     """
-    if profile.kind == ConnectionKind.SFTP:
+    if profile.kind.speaks_ssh:
         return profile
-    return replace(profile, kind=ConnectionKind.SFTP, port=shell_port(profile))
+    return replace(profile, kind=ConnectionKind.SSH, port=shell_port(profile))

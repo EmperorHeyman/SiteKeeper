@@ -55,6 +55,7 @@ _KIND_LABELS = {
     ConnectionKind.MYSQL: "MySQL (SQL console)",
     ConnectionKind.MSSQL: "Microsoft SQL Server (SQL console)",
     ConnectionKind.SFTP: "SFTP (file transfer)",
+    ConnectionKind.SSH: "SSH (terminal)",
     ConnectionKind.FTP: "FTP (file transfer)",
     ConnectionKind.FTPS: "FTPS (file transfer over TLS)",
 }
@@ -302,7 +303,7 @@ class ServerDialog(QDialog):
 
         # ----- starting directories ---------------------------------------
         self._dirs_box = QGroupBox("Starting directories")
-        dirs_form = QFormLayout(self._dirs_box)
+        self._dirs_form = QFormLayout(self._dirs_box)
         self._remote_dir = QLineEdit()
         self._remote_dir.setPlaceholderText("Server default (e.g. /var/www)")
         self._local_dir = QLineEdit()
@@ -313,10 +314,11 @@ class ServerDialog(QDialog):
         local_browse.clicked.connect(self._on_browse_local)
         local_row.addWidget(self._local_dir, 1)
         local_row.addWidget(local_browse)
-        local_widget = QWidget()
-        local_widget.setLayout(local_row)
-        dirs_form.addRow("Remote:", self._remote_dir)
-        dirs_form.addRow("Local:", local_widget)
+        # Kept, so an SSH connection - which has no local pane - can hide it.
+        self._local_widget = QWidget()
+        self._local_widget.setLayout(local_row)
+        self._dirs_form.addRow("Remote:", self._remote_dir)
+        self._dirs_form.addRow("Local:", self._local_widget)
         layout.addWidget(self._dirs_box)
 
         # ----- startup SQL -------------------------------------------------
@@ -404,13 +406,16 @@ class ServerDialog(QDialog):
         is_sql = kind.is_sql
         is_mssql = kind == ConnectionKind.MSSQL
         is_ftp = kind in (ConnectionKind.FTP, ConnectionKind.FTPS)
-        is_sftp = kind == ConnectionKind.SFTP
+        # SFTP and SSH log in the same way, so they share every SSH setting:
+        # key, agent, jump host, proxy command, host key.
+        speaks_ssh = kind.speaks_ssh
+        is_shell = kind == ConnectionKind.SSH
 
         self._web_box.setVisible(is_web)
         self._host_box.setVisible(not is_web)
-        self._ssh_box.setVisible(is_sftp)
+        self._ssh_box.setVisible(speaks_ssh)
         self._mssql_box.setVisible(is_mssql)
-        if is_sftp:
+        if speaks_ssh:
             self._fill_jump_choices()
             self._sync_forget_button()
         if is_mssql:
@@ -421,11 +426,20 @@ class ServerDialog(QDialog):
             # when the kind changes would lock the fields of an FTP account.
             self._username.setEnabled(True)
             self._password.setEnabled(True)
-        self._dirs_box.setVisible(kind.is_transfer)
+        # A terminal has one place to start, on the server; a file manager
+        # has two. Same field either way, so the cd it sends is the same.
+        self._dirs_box.setVisible(kind.is_transfer or is_shell)
+        self._dirs_box.setTitle("Start in" if is_shell else "Starting directories")
+        self._remote_dir.setPlaceholderText(
+            "Your home directory (optional)"
+            if is_shell
+            else "Server default (e.g. /var/www)"
+        )
+        _set_row_visible(self._dirs_form, self._local_widget, not is_shell)
         self._sql_box.setVisible(is_web or is_sql)
 
         _set_row_visible(self._host_form, self._database, is_sql)
-        _set_row_visible(self._host_form, self._key_widget, is_sftp)
+        _set_row_visible(self._host_form, self._key_widget, speaks_ssh)
         _set_row_visible(self._host_form, self._passive, is_ftp)
         # SFTP shells on the port it is already talking to; only the
         # protocols that have to borrow SSH need to be told where it is.
@@ -435,7 +449,7 @@ class ServerDialog(QDialog):
         self._port.setToolTip(
             f"Leave at 'default' to use {default_port}" if default_port else ""
         )
-        if is_sftp:
+        if speaks_ssh:
             self._password_hint.setText(
                 "With a private key set, this is the key's passphrase."
             )
@@ -576,7 +590,7 @@ class ServerDialog(QDialog):
 
     # ----- SSH ------------------------------------------------------------
     def _fill_jump_choices(self) -> None:
-        """Offer every other SFTP connection as a possible bastion."""
+        """Offer every other SSH or SFTP connection as a possible bastion."""
         current = self._jump.currentData() or (
             self._profile.jump_profile_id if self._profile else ""
         )
@@ -586,7 +600,7 @@ class ServerDialog(QDialog):
         mine = self._profile.id if self._profile else ""
         for candidate in self._profiles:
             # Not itself, and not something that cannot forward.
-            if candidate.id == mine or candidate.kind != ConnectionKind.SFTP:
+            if candidate.id == mine or not candidate.kind.speaks_ssh:
                 continue
             self._jump.addItem(
                 f"{candidate.label} ({candidate.host})", candidate.id
