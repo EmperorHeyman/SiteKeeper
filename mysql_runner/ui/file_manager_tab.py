@@ -22,6 +22,7 @@ import shutil
 import tempfile
 import threading
 import uuid
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from PyQt6.QtCore import (
@@ -58,6 +59,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from mysql_runner import __version__
 from mysql_runner.runtime_mode import mapped_drive_letter, running_elevated
 from mysql_runner.storage.models import (
     ConnectionKind,
@@ -65,7 +67,7 @@ from mysql_runner.storage.models import (
     ServerProfile,
 )
 from mysql_runner.storage.settings import Settings
-from mysql_runner.transfer import editors
+from mysql_runner.transfer import deploymarker, editors
 from mysql_runner.transfer import permissions as perm
 from mysql_runner.transfer.base import (
     Capability,
@@ -1312,6 +1314,60 @@ class _FilePane(QWidget):
         self._parent_path = parent
 
 
+@dataclass
+class _Deploy:
+    """One commit on its way to a server folder - see FileManagerTab._begin_deploy.
+
+    Lives from the moment a commit is noticed (or a push is asked for) until
+    the server's lock is let go again, through: the gate (marker read, lock
+    taken), the plan (git decides what to send), the upload batch, and the
+    finish (removals, the new marker, the lock released).
+    """
+
+    rule_id: str
+    repo: str
+    #: The HEAD this copy saw before the commit: the diff base when the server
+    #: has no marker yet, as it always was before markers existed.
+    old: str
+    new: str
+    branch: str = ""
+    #: "main at abc12345 (fix login)", for the log.
+    detail: str = ""
+    #: "Deploy anyway" was pressed: a commit the server's history is not part
+    #: of goes up regardless.
+    force: bool = False
+    #: Break a stale lock on the way in.
+    break_lock: bool = False
+    #: "Deploy without checking": the server could not be checked, and the
+    #: user chose to deploy as before markers - no gate, no lock, no marker.
+    unchecked: bool = False
+    token: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    remote: str = ""
+    entry: object = None
+    marker: deploymarker.DeployMarker | None = None
+    lock_held: bool = False
+    #: How the commit stands against the marker (gitwatch.SAME, FORWARD, ...).
+    how: str = ""
+    subject: str = ""
+    uploads: int = 0
+    #: Remote paths to delete once every upload has landed.
+    removals: list = field(default_factory=list)
+    #: False when removals were left alone: the server then falls short of
+    #: the commit, and it is not marked as deployed.
+    complete: bool = True
+    #: What to log when the server answers: (text or None, colour kind).
+    outcome: tuple = (None, "")
+
+    def again(self, **changes) -> "_Deploy":
+        """The same commit, as a new deploy: a retry, or "Deploy anyway"."""
+        base = replace(
+            self, token=uuid.uuid4().hex[:12], entry=None, marker=None,
+            lock_held=False, how="", uploads=0, removals=[], complete=True,
+            outcome=(None, ""),
+        )
+        return replace(base, **changes)
+
+
 class FileManagerTab(QWidget):
     """One FTP/FTPS/SFTP session as a dual-pane transfer view."""
 
@@ -1387,9 +1443,15 @@ class FileManagerTab(QWidget):
     _sync_changes = pyqtSignal(str, object)
     #: Marshals a synced folder's git commits onto the GUI thread.
     _sync_commit = pyqtSignal(str, object)
-    #: Marshals "what did that commit touch" answers onto the GUI thread:
-    #: (rule_id, repo root, list of (status, path) or None).
-    _commit_diff_ready = pyqtSignal(str, str, object)
+    #: Commit deploys, to the worker: read the marker and take the lock
+    #: (token, request), send the files (token, payload, remote folder), and
+    #: finish on the server (token, request).
+    _deploy_gate_requested = pyqtSignal(str, object)
+    _deploy_upload_requested = pyqtSignal(str, object, str)
+    _deploy_finish_requested = pyqtSignal(str, object)
+    #: What git says a deploy should send, worked out off the GUI thread:
+    #: (token, {"how", "action", "base", "changes", "subject"}).
+    _deploy_plan_ready = pyqtSignal(str, object)
     #: Marshals commits seen in the (unsynced) repository the local pane is
     #: browsing onto the GUI thread.
     _pane_commit = pyqtSignal(object)
@@ -1434,7 +1496,7 @@ class FileManagerTab(QWidget):
         self._sync_pending: set[str] = set()
         #: The last commit noticed in the pane's repository and what it
         #: touched, so it can still be pushed after the notice is gone:
-        #: {"repo", "detail", "short", "changes"}.
+        #: {"repo", "detail", "short", "changes", "commit", "old", "branch"}.
         self._last_commit: dict | None = None
         #: The commit whose offer is still on the strip, kept so the offer can
         #: be worked out again for a new folder pair when either pane moves.
@@ -1453,9 +1515,20 @@ class FileManagerTab(QWidget):
         self._sync_retries: dict[str, int] = {}
         #: Per rule, the activity-log entry still waiting for its scan result.
         self._activity_events: dict[str, object] = {}
-        #: Per rule, the subject of the commit whose diff is still being read,
-        #: so the queue batch it turns into can say which commit it is.
-        self._commit_notes: dict[str, str] = {}
+        #: Commit deploys in flight, by token (see _begin_deploy).
+        self._deploys: dict[str, _Deploy] = {}
+        #: Remote folder -> the token of the deploy running into it. One at a
+        #: time per folder: the server's lock would refuse this app's second.
+        self._deploy_roots: dict[str, str] = {}
+        #: Remote folder -> the newest deploy waiting for that one to end.
+        #: Only the newest: it deploys everything since the marker anyway.
+        self._deploy_waiting: dict[str, _Deploy] = {}
+        #: Rule -> the commit deploy that arrived while disconnected.
+        self._deploy_offline: dict[str, _Deploy] = {}
+        #: Written into every deploy lock this tab takes. Per tab, not per
+        #: app: one connection open in two tabs must not take the other's
+        #: live lock for its own.
+        self._deploy_session = uuid.uuid4().hex[:12]
         #: Scratch copies that were asked for by name: copy -> editor. The
         #: choice is made when the download is requested and has to survive
         #: until the file lands, which is a round trip later.
@@ -1956,6 +2029,9 @@ class FileManagerTab(QWidget):
             (self._bridge_delete_requested, self._worker.bridge_delete),
             (self._bridge_mkdir_requested, self._worker.bridge_make_dir),
             (self._bridge_exec_requested, self._worker.bridge_exec),
+            (self._deploy_gate_requested, self._worker.deploy_gate),
+            (self._deploy_upload_requested, self._worker.deploy_upload),
+            (self._deploy_finish_requested, self._worker.deploy_finish),
         )
         for signal, slot in outgoing:
             signal.connect(slot)
@@ -1972,6 +2048,9 @@ class FileManagerTab(QWidget):
             (self._worker.progress, self._on_progress),
             (self._worker.file_finished, self._on_file_finished),
             (self._worker.queue_finished, self._on_queue_finished),
+            (self._worker.deploy_gate_ready, self._on_deploy_gate),
+            (self._worker.deploy_batch_done, self._on_deploy_batch_done),
+            (self._worker.deploy_finished, self._on_deploy_finished),
             (self._worker.queue_item, self._queue_panel.update_item),
             (self._worker.queue_item, self._on_activity_item),
             (self._worker.queue_item, self._on_bridge_item),
@@ -1991,7 +2070,7 @@ class FileManagerTab(QWidget):
         self._watch_changes.connect(self._on_watch_changes)
         self._sync_changes.connect(self._on_sync_changes)
         self._sync_commit.connect(self._on_sync_commit)
-        self._commit_diff_ready.connect(self._on_commit_diff)
+        self._deploy_plan_ready.connect(self._on_deploy_plan)
         self._pane_commit.connect(self._on_pane_commit)
         self._pane_commit_diff.connect(self._on_pane_commit_diff)
         self._local_stats_ready.connect(self._on_local_stats)
@@ -2053,6 +2132,7 @@ class FileManagerTab(QWidget):
 
     def _on_failed(self, message: str) -> None:
         self._connected = False
+        self._abandon_deploys()
         if self._closing:
             return
         self._set_connection_state("fail", message)
@@ -2129,6 +2209,7 @@ class FileManagerTab(QWidget):
     def _on_closed(self) -> None:
         self._connected = False
         self._abandon_bridge_jobs("the connection closed before it finished")
+        self._abandon_deploys()
         if self._closing:
             return
         self._set_connection_state("fail", "The connection was closed.")
@@ -2710,21 +2791,27 @@ class FileManagerTab(QWidget):
             else:
                 self._upload_requested.emit((items, ignore, origin), remote_dir)
             return
-        # Group by their sub-directory so nested files land in the right
-        # place - but hand the lot over in one go. Sending a group at a time
-        # made each its own queue, and a sync of a twenty-folder site then
-        # started, drained and reported twenty separate batches, re-listing
-        # the server and reloading the local pane after every one.
+        groups = self._group_for_upload(items, remote_dir, flatten)
+        if not groups:
+            return
+        self._upload_groups_requested.emit((groups, ignore, origin), remote_dir, quiet)
+
+    @staticmethod
+    def _group_for_upload(items, remote_dir: str, flatten: str) -> list:
+        """(remote directory, [(local path, is_dir), ...]) for a tree push.
+
+        Grouped by sub-directory so nested files land in the right place -
+        but handed over in one go. Sending a group at a time made each its
+        own queue, and a sync of a twenty-folder site then started, drained
+        and reported twenty separate batches, re-listing the server and
+        reloading the local pane after every one.
+        """
         by_dir: dict[str, list[tuple[str, bool]]] = {}
         for path, is_dir in items:
             rel_dir = os.path.dirname(os.path.relpath(path, flatten))
             target = RemoteFS.join(remote_dir, rel_dir.replace("\\", "/")) if rel_dir else remote_dir
             by_dir.setdefault(target, []).append((path, is_dir))
-        if not by_dir:
-            return
-        self._upload_groups_requested.emit(
-            (list(by_dir.items()), ignore, origin), remote_dir, quiet
-        )
+        return list(by_dir.items())
 
     def _download_tree(self, items, local_dir: str, *, flatten: str = "") -> None:
         if not flatten:
@@ -3266,10 +3353,21 @@ class FileManagerTab(QWidget):
         )
 
     def _flush_pending_syncs(self) -> None:
-        """Run the syncs whose trigger fired while the connection was down."""
+        """Run the syncs whose trigger fired while the connection was down.
+
+        Commits go through the deploy gate like any other: a full comparison
+        here would upload the whole working folder, and if a colleague
+        deployed in the meantime that is exactly how the server gets rolled
+        back. Saves are still compared in full.
+        """
         waiting, self._sync_pending = sorted(self._sync_pending), set()
         for rule_id in waiting:
+            if rule_id in self._deploy_offline:
+                continue  # its commit deploy below covers it
             self._sync_now(self._rule(rule_id))
+        offline, self._deploy_offline = list(self._deploy_offline.values()), {}
+        for deploy in offline:
+            self._begin_deploy(deploy)
 
     def _on_sync_changes(self, rule_id: str, changes: object) -> None:
         """A synced folder in on-save mode saw files settle on disk."""
@@ -3365,102 +3463,309 @@ class FileManagerTab(QWidget):
         minutes on big trees, and its removal pass kept tripping over files
         that only ever existed on the server (logs, caches, uploads). The full
         comparison remains the fallback for when git cannot answer.
+
+        What changed with deploy markers: the diff is taken from the commit the
+        *server* says it is at, not from this copy's previous HEAD, and a
+        commit the server's history is not part of is refused - see
+        _begin_deploy.
         """
         rule = self._rule(rule_id)
         if rule is None:
             return
         detail = event.describe() if isinstance(event, CommitEvent) else ""
         headline = f"{rule.name}: commit {detail}" if detail else f"{rule.name}: commit"
-        log = self._activity()
-        stale = self._activity_events.get(rule_id)
-        if stale is not None:
-            log.set_outcome(stale, "superseded by a newer commit", kind="info")
-        self._activity_events[rule_id] = log.log_event(
-            f"Commit - {rule.name}",
-            detail=(detail or "HEAD moved") + " - reading the commit…",
-        )
         self._set_status(f"{headline} - syncing…")
         self.status_message.emit(f"{self._profile.label}: {headline}")
         if not isinstance(event, CommitEvent):
+            self._activity_events[rule_id] = self._activity().log_event(
+                f"Commit - {rule.name}", detail="HEAD moved - comparing…"
+            )
             self._sync_now(rule)
             return
-        repo = find_repo(rule.local) or rule.local
-
-        def measure() -> None:
-            # git runs off the GUI thread; a repo on a network drive can
-            # take a moment to answer. The subject is read here too: it costs
-            # one more git call on a thread that is already making one, and
-            # asking for it on the GUI thread to label a batch would stall the
-            # window for as long as the repository takes to answer.
-            self._commit_notes[rule_id] = (
-                commit_subject(repo, event.new) or event.detail
+        self._begin_deploy(
+            _Deploy(
+                rule_id=rule.id,
+                repo=find_repo(rule.local) or rule.local,
+                old=event.old,
+                new=event.new,
+                branch=event.branch if event.ref else "",
+                detail=detail,
             )
-            self._commit_diff_ready.emit(
-                rule_id, repo, commit_changes(repo, event.old, event.new)
-            )
+        )
 
-        threading.Thread(target=measure, name="commit-diff", daemon=True).start()
-
-    def _on_commit_diff(self, rule_id: str, repo: str, changes: object) -> None:
-        """git named the files one commit touched; send exactly those."""
-        # Popped whichever way this goes: a note left behind would be shown
-        # against the next commit to this rule, which is worse than none.
-        note = self._commit_notes.pop(rule_id, "")
-        rule = self._rule(rule_id)
+    # ----- commit deploys ----------------------------------------------------
+    # One pipeline for every commit that goes to a server: an armed rule's
+    # commit, a push from the commit offer, a retry and "Deploy anyway".
+    #
+    #   gate    the worker reads the server's marker and takes its lock
+    #   plan    git says how the commit stands against the marker, and what
+    #           changed since - since the *marker*, not since this copy's last
+    #           HEAD, so a pull deploys nothing twice and missed commits are
+    #           caught up
+    #   send    the files go through the queue as one batch the worker tracks
+    #   finish  removals, then the new marker, then the lock is let go
+    #
+    # Whatever happens in between - a "no" at the production guard, a commit
+    # that would roll the server back, a failed upload - goes through
+    # _finish_deploy, which always lets the lock go. See deploymarker.py.
+    def _begin_deploy(self, deploy: _Deploy) -> None:
+        rule = self._rule(deploy.rule_id)
         if rule is None or self._closing:
             return
-        if not isinstance(changes, list):
-            self._sync_now(rule)  # git could not say; compare everything
-            return
-        ignores = self._rule_ignores(rule)
-        uploads, removals = self._commit_targets(rule, repo, changes, ignores)
-        if not rule.delete_remote:
-            removals = []
         log = self._activity()
-        entry = self._activity_events.pop(rule_id, None)
-        if entry is None:
-            entry = log.log_event(f"Commit - {rule.name}")
-        if not uploads and not removals:
+        if deploy.entry is None:
+            title = f"Commit - {rule.name}"
+            if deploy.force:
+                title = f"Deploy anyway - {rule.name}"
+            elif deploy.unchecked:
+                title = f"Deploy without checking - {rule.name}"
+            deploy.entry = log.log_event(title, detail=deploy.detail or deploy.new[:8])
+        if not self._connected:
+            earlier = self._deploy_offline.get(rule.id)
+            if earlier is not None:
+                # A first deploy (no marker yet) diffs from the oldest HEAD
+                # nothing has been sent from; with a marker it does not matter.
+                deploy.old = earlier.old or deploy.old
+                log.set_outcome(earlier.entry, "superseded by a newer commit", kind="info")
+            self._deploy_offline[rule.id] = deploy
+            log.set_outcome(deploy.entry, "waiting for the connection…", kind="info")
+            self._set_status(f"{rule.name}: will deploy once the connection is up.")
+            return
+        root = rule.remote
+        deploy.remote = root
+        if root in self._deploy_roots:
+            key = (root, rule.id)
+            waiting = self._deploy_waiting.get(key)
+            if waiting is not None:
+                deploy.old = waiting.old or deploy.old
+                log.set_outcome(waiting.entry, "superseded by a newer commit", kind="info")
+            self._deploy_waiting[key] = deploy
             log.set_outcome(
-                entry, "nothing in the commit touches this folder", kind="info"
-            )
-            self._set_status(
-                f"{rule.name}: the commit changed nothing under this folder."
+                deploy.entry, "waiting for the deploy before it to finish…", kind="info"
             )
             return
-        if not self._connected:
-            # The full comparison on reconnect covers however many commits
-            # pile up while the connection is down.
-            self._sync_pending.add(rule.id)
-            self._activity_events[rule_id] = entry
-            log.set_outcome(entry, "waiting for the connection…", kind="info")
-            self._set_status(f"{rule.name}: will sync once the connection is up.")
+        self._deploys[deploy.token] = deploy
+        self._deploy_roots[root] = deploy.token
+        if deploy.unchecked:
+            deploy.how = deploymarker.UNGATED
+            self._plan_deploy(deploy)
+            return
+        log.set_outcome(deploy.entry, "checking what the server has…")
+        self._deploy_gate_requested.emit(
+            deploy.token,
+            {
+                "root": root,
+                "lock": deploymarker.my_lock(deploy.new, session=self._deploy_session),
+                "break_lock": deploy.break_lock,
+            },
+        )
+
+    def _on_deploy_gate(self, token: str, gate: object) -> None:
+        """The server's marker has been read and its lock taken - or not."""
+        if not isinstance(gate, deploymarker.Gate):
+            gate = deploymarker.Gate(error="the server did not answer")
+        deploy = self._deploys.get(token)
+        if deploy is None:
+            return
+        deploy.lock_held = gate.locked
+        deploy.marker = gate.marker
+        rule = self._rule(deploy.rule_id)
+        if rule is None or self._closing:
+            self._finish_deploy(deploy, "the folder is no longer synced", kind="cancelled")
+            return
+        if gate.error and gate.lock_refused:
+            # The folder is there and has no marker, but this server will not
+            # create the lock - some FTP servers refuse dotfile names. Markers
+            # cannot work here at all, so it deploys as before they existed
+            # and writes none.
+            deploy.how = deploymarker.UNGATED
+            self._activity().add_notes(
+                deploy.entry,
+                [f"This server would not create the deploy lock: {gate.error}"],
+                outcome="deploying without it",
+            )
+            self._plan_deploy(deploy)
+            return
+        if gate.error:
+            # Anything else - a marker that is there but could not be read, a
+            # connection that would not open - stops here. Carrying on blind
+            # is exactly the rollback the marker is there to prevent.
+            self._deploy_unchecked_offer(deploy, rule, gate.error)
+            return
+        if not gate.locked:
+            holder = gate.holder or deploymarker.LockInfo()
+            if holder.held_by(self._deploy_session) and not deploy.break_lock:
+                # Left by a deploy this session lost track of - a dropped
+                # connection mid-deploy. It is this app's to take back.
+                self._close_deploy(deploy)
+                self._begin_deploy(deploy.again(break_lock=True, entry=deploy.entry))
+                return
+            self._deploy_contended(deploy, rule, holder)
+            return
+        self._plan_deploy(deploy)
+
+    def _deploy_contended(
+        self, deploy: _Deploy, rule: SyncRule, holder: deploymarker.LockInfo
+    ) -> None:
+        """Someone else is deploying into this folder right now."""
+        who = holder.describe()
+        self._close_deploy(
+            deploy, f"not deployed - {who} is deploying here", kind="cancelled"
+        )
+        text = (
+            f"{rule.name}: commit {deploy.new[:8]} was not deployed - "
+            f"{who} is deploying to {deploy.remote} right now."
+        )
+        actions = [("Try again", lambda d=deploy: self._begin_deploy(d.again()))]
+        mine = bool(holder.by) and holder.by == deploymarker.who()
+        if holder.stale() or mine:
+            if holder.stale():
+                text += (
+                    " That deploy has not finished for a long time; the app "
+                    "that started it may have crashed."
+                )
+            else:
+                text += (
+                    " The lock names you and this computer - left by Sitekeeper "
+                    "closing mid-deploy, or held by another tab right now."
+                )
+            actions.append(
+                (
+                    "Break the lock and deploy",
+                    lambda d=deploy: self._begin_deploy(d.again(break_lock=True)),
+                )
+            )
+        else:
+            text += " Try again once theirs is done."
+        self._notice.show_notice(text, actions)
+        self._set_status(f"{rule.name}: {who} is deploying here; yours waits.")
+
+    def _deploy_unchecked_offer(self, deploy: _Deploy, rule: SyncRule, error: str) -> None:
+        """The server could not be checked: say so, and let the user decide."""
+        self._close_deploy(
+            deploy, f"not deployed - could not check the server: {error}", kind="failed"
+        )
+        self._notice.show_notice(
+            f"{rule.name}: commit {deploy.new[:8]} was not deployed - Sitekeeper "
+            f"could not check which commit {deploy.remote} is at ({error}). "
+            "Deploying without that check could put older files back over "
+            "someone else's.",
+            [
+                ("Try again", lambda d=deploy: self._begin_deploy(d.again())),
+                (
+                    "Deploy without checking",
+                    lambda d=deploy: self._begin_deploy(d.again(unchecked=True)),
+                ),
+            ],
+        )
+        self._set_status(f"{rule.name}: not deployed - could not check the server.")
+
+    def _plan_deploy(self, deploy: _Deploy) -> None:
+        """Ask git how the commit stands against the marker, off the GUI thread."""
+        self._activity().set_outcome(deploy.entry, "reading the commit…")
+        token = deploy.token
+        repo, old, new, marker = deploy.repo, deploy.old, deploy.new, deploy.marker
+        how, force = deploy.how, deploy.force
+
+        def measure() -> None:
+            # git on a network drive can take a moment, and this is up to
+            # four git calls: whether the marker's commit is here, the two
+            # ancestry checks, the diff and the subject.
+            relation = how or deploymarker.relation(repo, marker, new)
+            action, base = deploymarker.decide(
+                relation, marker=marker, old=old, force=force
+            )
+            changes = (
+                commit_changes(repo, base, new)
+                if action == deploymarker.DEPLOY
+                else None
+            )
+            self._deploy_plan_ready.emit(
+                token,
+                {
+                    "how": relation,
+                    "action": action,
+                    "base": base,
+                    "changes": changes,
+                    "subject": commit_subject(repo, new) or "",
+                },
+            )
+
+        threading.Thread(target=measure, name="deploy-plan", daemon=True).start()
+
+    def _on_deploy_plan(self, token: str, plan: object) -> None:
+        deploy = self._deploys.get(token)
+        if deploy is None or not isinstance(plan, dict):
+            return
+        rule = self._rule(deploy.rule_id)
+        if rule is None or self._closing:
+            self._finish_deploy(deploy, "the folder is no longer synced", kind="cancelled")
+            return
+        deploy.how = str(plan.get("how", ""))
+        deploy.subject = str(plan.get("subject") or "") or deploy.detail
+        action = plan.get("action")
+        live = deploy.marker
+        if action == deploymarker.SKIP:
+            said = live.describe() if live is not None else deploy.new[:8]
+            self._finish_deploy(deploy, f"already live - {said}", kind="info")
+            self._set_status(f"{rule.name}: already on the server - {said}.")
+            return
+        if action == deploymarker.BLOCK:
+            reason = deploymarker.block_reason(deploy.how, live)
+            self._finish_deploy(
+                deploy, "not deployed - it would roll the server back", kind="failed"
+            )
+            self._show_deploy_blocked(deploy, rule, reason)
+            return
+        changes = plan.get("changes")
+        if action == deploymarker.FULL or not isinstance(changes, list):
+            # git cannot say what changed since the server's commit, so the
+            # folder is compared with the server instead, as before markers.
+            # The log entry goes with the comparison: the deploy's own ending
+            # (only the lock let go) must not write "deployed" onto it.
+            entry, deploy.entry = deploy.entry, None
+            self._finish_deploy(deploy, None)
+            self._activity_events[rule.id] = entry
+            self._activity().set_outcome(
+                entry, "git cannot list the changes - comparing the whole folder…"
+            )
+            self._sync_now(rule)
+            return
+        base = str(plan.get("base") or "")
+        if live is not None and base == live.commit and base != deploy.old:
+            self._activity().add_notes(
+                deploy.entry,
+                [f"Everything since {live.describe()}"],
+                outcome="what the server had",
+            )
+        self._send_deploy(deploy, rule, changes)
+
+    def _send_deploy(self, deploy: _Deploy, rule: SyncRule, changes: list) -> None:
+        """git named the files; send exactly those, as one tracked batch."""
+        ignores = self._rule_ignores(rule)
+        uploads, removals = self._commit_targets(rule, deploy.repo, changes, ignores)
+        if not rule.delete_remote:
+            removals = []  # the rule never deletes; the marker still advances
+        log = self._activity()
+        entry = deploy.entry
+        if not uploads and not removals:
+            self._finish_deploy(
+                deploy, "nothing in the commit touches this folder", kind="info", mark=True
+            )
+            self._set_status(f"{rule.name}: the commit changed nothing under this folder.")
             return
         what = (
             f"sync {len(uploads)} file(s) and {len(removals)} removal(s) "
             "from this commit to"
         )
         if not self._confirm_production(what):
-            log.set_outcome(entry, "stopped at the production guard", kind="cancelled")
+            self._finish_deploy(deploy, "stopped at the production guard", kind="cancelled")
             return
         removing = bool(removals)
         if len(removals) > _BULK_REMOVAL:
             # A checkout or reset moves HEAD too, and can "delete" thousands
             # of files; that much removal is worth a question even here.
             removing = self._confirm_removals(rule, removals)
-        if uploads:
-            log.add_files(
-                entry,
-                [(path, local_relative(rule.local, path)) for path in uploads],
-            )
-            self._upload_tree(
-                [(path, False) for path in uploads],
-                rule.remote,
-                flatten=rule.local,
-                rules=ignores,
-                quiet=True,
-                origin=origin_with_note("git", note),
-            )
         if removals:
             shown = removals[:20]
             if len(removals) > len(shown):
@@ -3470,8 +3775,28 @@ class FileManagerTab(QWidget):
                 shown,
                 outcome="removal requested" if removing else "left alone",
             )
-        if removing:
-            self._sync_delete_requested.emit(removals)
+        deploy.removals = removals if removing else []
+        # Removals the user declined leave the server short of this commit, so
+        # it is not marked: the next commit asks about them again.
+        deploy.complete = removing or not removals
+        if uploads:
+            deploy.uploads = len(uploads)
+            log.add_files(
+                entry,
+                [(path, local_relative(rule.local, path)) for path in uploads],
+            )
+            groups = self._group_for_upload(
+                [(path, False) for path in uploads], rule.remote, rule.local
+            )
+            self._deploy_upload_requested.emit(
+                deploy.token,
+                (groups, ignores, origin_with_note("git", deploy.subject)),
+                rule.remote,
+            )
+        else:
+            self._finish_deploy(
+                deploy, None, removals=deploy.removals, mark=deploy.complete
+            )
         parts = []
         if uploads:
             parts.append(f"uploading {len(uploads)} file(s)")
@@ -3480,6 +3805,185 @@ class FileManagerTab(QWidget):
         elif removals:
             parts.append(f"leaving {len(removals)} removal(s) alone")
         self._set_status(f"{rule.name}: " + ", ".join(parts) + ".")
+
+    def _on_deploy_batch_done(self, token: str, summary: object) -> None:
+        """Every file of a deploy has finished one way or another."""
+        deploy = self._deploys.get(token)
+        if deploy is None:
+            return
+        values = summary if isinstance(summary, dict) else {}
+        problems = []
+        if values.get("error"):
+            problems.append(str(values["error"]))
+        if values.get("failed"):
+            problems.append(f"{len(values['failed'])} failed")
+        if values.get("cancelled"):
+            problems.append("cancelled")
+        if values.get("kept"):
+            problems.append(f"{len(values['kept'])} kept by the overwrite setting")
+        if values.get("unsent"):
+            problems.append(f"{len(values['unsent'])} not sent")
+        if problems:
+            # Neither removals nor a marker: the server is not at this commit.
+            # The next deploy starts again from the marker that is there.
+            self._finish_deploy(
+                deploy,
+                "not marked as deployed - " + ", ".join(problems)
+                + "; the next commit sends these again",
+                kind="failed",
+            )
+            return
+        self._finish_deploy(
+            deploy, None, removals=deploy.removals, mark=deploy.complete
+        )
+
+    def _finish_deploy(
+        self,
+        deploy: _Deploy,
+        outcome: str | None,
+        *,
+        kind: str = "",
+        removals: list | None = None,
+        mark: bool = False,
+    ) -> None:
+        """End a deploy on the server: removals, the marker, the lock.
+
+        ``outcome`` None means "say what the server ended up with" once the
+        worker has answered. ``mark`` writes the marker, and only for a deploy
+        that holds the lock - an ungated deploy never claims a commit.
+        """
+        deploy.outcome = (outcome, kind)
+        marker = None
+        if mark and deploy.lock_held:
+            marker = deploymarker.DeployMarker(
+                commit=deploy.new,
+                branch=deploy.branch,
+                by=deploymarker.who(),
+                at=deploymarker.now_iso(),
+                app=f"Sitekeeper {__version__}",
+            )
+        removals = list(removals or [])
+        if not (deploy.lock_held or removals or marker is not None):
+            self._close_deploy(deploy, outcome, kind=kind)
+            return
+        if not self._connected:
+            # The lock stays behind on the server. This session will take it
+            # back on its next deploy; anyone else sees it go stale.
+            self._close_deploy(
+                deploy, (outcome or "deployed") + " - connection lost", kind="failed"
+            )
+            return
+        self._deploy_finish_requested.emit(
+            deploy.token,
+            {
+                "root": deploy.remote,
+                "removals": removals,
+                "marker": marker,
+                "release": deploy.lock_held,
+            },
+        )
+
+    def _on_deploy_finished(self, token: str, closed: object) -> None:
+        deploy = self._deploys.get(token)
+        if deploy is None:
+            return
+        if not isinstance(closed, deploymarker.Closed):
+            closed = deploymarker.Closed(error="the server did not answer")
+        rule = self._rule(deploy.rule_id)
+        name = rule.name if rule is not None else "Sync"
+        outcome, kind = deploy.outcome
+        log = self._activity()
+        if closed.failures and deploy.entry is not None:
+            log.add_notes(deploy.entry, closed.failures[:10], outcome="could not remove")
+        if deploy.lock_held and not closed.released and deploy.entry is not None:
+            log.add_notes(
+                deploy.entry,
+                ["The deploy lock could not be removed from the server."],
+                outcome="others will see it as held until it goes stale",
+            )
+        if outcome is None:
+            short = deploy.new[:8]
+            sent = f"all {deploy.uploads} uploaded" if deploy.uploads else "deployed"
+            if closed.marker_written:
+                outcome, kind = f"{sent} - the server is now at {short}", "done"
+                self._set_status(f"{name}: deployed {short} to {deploy.remote}.")
+            elif closed.failures:
+                outcome = (
+                    f"{sent}, but {len(closed.failures)} removal(s) failed - "
+                    "not marked as deployed"
+                )
+                kind = "failed"
+            elif closed.error:
+                outcome, kind = f"{sent}, but {closed.error}", "failed"
+            elif deploy.lock_held and not deploy.complete:
+                outcome, kind = f"{sent} - removals left alone, so not marked", "info"
+            else:
+                outcome, kind = sent, "done"
+        elif closed.error:
+            outcome = f"{outcome} ({closed.error})"
+        self._close_deploy(deploy, outcome, kind=kind)
+
+    def _close_deploy(
+        self, deploy: _Deploy, outcome: str | None = None, *, kind: str = ""
+    ) -> None:
+        """Forget a deploy here and start the one waiting behind it, if any."""
+        if outcome and deploy.entry is not None:
+            self._activity().set_outcome(deploy.entry, outcome, kind=kind)
+        self._deploys.pop(deploy.token, None)
+        root = deploy.remote
+        if self._deploy_roots.get(root) == deploy.token:
+            self._deploy_roots.pop(root, None)
+        if root in self._deploy_roots or self._closing:
+            return
+        for key in list(self._deploy_waiting):
+            if key[0] == root:
+                self._begin_deploy(self._deploy_waiting.pop(key))
+                return
+
+    def _abandon_deploys(self) -> None:
+        """The connection went: everything in flight runs again on reconnect."""
+        pending = list(self._deploys.values()) + list(self._deploy_waiting.values())
+        self._deploys.clear()
+        self._deploy_roots.clear()
+        self._deploy_waiting.clear()
+        for deploy in pending:
+            if deploy.entry is not None:
+                self._activity().set_outcome(
+                    deploy.entry,
+                    "connection lost - deploys again once reconnected",
+                    kind="info",
+                )
+            self._deploy_offline[deploy.rule_id] = deploy.again(entry=deploy.entry)
+
+    def _show_deploy_blocked(self, deploy: _Deploy, rule: SyncRule, reason: str) -> None:
+        text = f"{rule.name}: commit {deploy.new[:8]} was not deployed. {reason}"
+        self._notice.show_notice(
+            text,
+            [("Deploy anyway…", lambda d=deploy: self._deploy_anyway(d))],
+            detail=(
+                f"Your commit: {deploy.new}\n"
+                + (f"On the server: {deploy.marker.commit}\n" if deploy.marker else "")
+                + f"Folder: {deploy.remote}"
+            ),
+        )
+        self._set_status(f"{rule.name}: not deployed - {reason}")
+
+    def _deploy_anyway(self, deploy: _Deploy) -> None:
+        """Put this commit on the server even though the server is elsewhere."""
+        live = deploy.marker.describe() if deploy.marker is not None else "another commit"
+        answer = QMessageBox.warning(
+            self,
+            "Deploy anyway",
+            f"The server is at {live}.\n\n"
+            f"Deploying {deploy.new[:8]} replaces what is live with your "
+            "commit. Changes on the server that your commit does not have "
+            "will be undone.\n\nDeploy anyway?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._begin_deploy(deploy.again(force=True))
 
     def _commit_plan(
         self, rule: SyncRule, repo: str, changes: list, ignores: IgnoreRules
@@ -3607,6 +4111,11 @@ class FileManagerTab(QWidget):
         # commit" in the Sync menu still works once this notice is gone.
         self._pending_commit = {
             "repo": repo, "detail": detail, "short": short, "changes": changes,
+            # The whole commit ids, for the deploy gate: a push is checked
+            # against the server's marker like any armed commit is.
+            "commit": event.new if isinstance(event, CommitEvent) else "",
+            "old": event.old if isinstance(event, CommitEvent) else "",
+            "branch": event.branch if isinstance(event, CommitEvent) and event.ref else "",
         }
         self._last_commit = dict(self._pending_commit)
         self._commit_notice_open = True
@@ -3780,7 +4289,6 @@ class FileManagerTab(QWidget):
             self._set_status("No commit has been noticed in this folder yet.")
             return
         repo = str(last.get("repo", ""))
-        changes = list(last.get("changes") or [])
         rule = self._pane_commit_rule()
         if not rule.local or not rule.remote:
             return
@@ -3799,7 +4307,20 @@ class FileManagerTab(QWidget):
             self._refresh_sync_dialog()
         if self._sync_store.get(rule.id) is None:
             self._sync_transient[rule.id] = rule
-        self._on_commit_diff(rule.id, repo, changes)
+        commit = str(last.get("commit", ""))
+        if not commit:
+            self._set_status("That commit can no longer be identified; commit again to push.")
+            return
+        self._begin_deploy(
+            _Deploy(
+                rule_id=rule.id,
+                repo=repo,
+                old=str(last.get("old", "")),
+                new=commit,
+                branch=str(last.get("branch", "")),
+                detail=str(last.get("detail", "")),
+            )
+        )
 
     def _push_last_commit(self) -> None:
         """Push the most recent commit again, from the Sync menu."""

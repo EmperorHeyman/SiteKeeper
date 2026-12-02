@@ -129,6 +129,12 @@ class JobState(str, Enum):
         return self in (JobState.DONE, JobState.FAILED, JobState.CANCELLED, JobState.SKIPPED)
 
 
+#: The note on an item skipped because the overwrite setting kept what the
+#: destination already had. Unlike "already up to date", the two sides may
+#: well differ - a commit deploy must not call the server current after one.
+KEPT_EXISTING = "kept the existing file"
+
+
 class Overwrite(str, Enum):
     """What to do when the destination already has the file."""
 
@@ -912,7 +918,7 @@ class TransferPool:
             return False
         item.replaced = True
         if mode == Overwrite.NEVER:
-            item.note = "kept the existing file"
+            item.note = KEPT_EXISTING
             return True
         source_size, source_mtime = self._source_facts(fs, item)
         if source_size != target_size:

@@ -312,9 +312,12 @@ def _remote_digest_or_note(
 
 
 def _apply_rules(snapshot: TreeSnapshot, rules: IgnoreRules) -> None:
-    """Drop entries the rule set excludes (used after a bulk remote hash)."""
-    if not rules:
-        return
+    """Drop entries the rule set excludes (used after a bulk remote hash).
+
+    Runs even for an empty rule set: Sitekeeper's deploy marker and lock are
+    excluded whatever the rules say, and an early return here let them into
+    the comparison - and from there into a removal pass.
+    """
     excluded = [rel for rel in snapshot.files if rules.is_ignored(rel)]
     for rel in excluded:
         del snapshot.files[rel]

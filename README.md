@@ -165,9 +165,13 @@ launch - see [Upgrading from MySQL Runner](#upgrading-from-mysql-runner).</sub>
   - **Synced folders** - right-click a local folder ▸ *Sync folder* and pick when it should
     reconcile itself: **on save**, so every file goes up as your editor writes it, or
     **on git commit**, where the folder waits for the repository to record a commit and then
-    compares the whole tree with the server and uploads what differs. A commit is the honest
+    uploads what changed since the commit the server is at. A commit is the honest
     signal for a deploy: it means "this tree is the one I want live", not "this one file
-    changed". Rules are remembered per connection and armed again next time you open the tab,
+    changed". The server keeps a `.sitekeeper-deployed` marker naming the commit that is
+    live, so two people syncing one folder never deploy a commit twice, and a commit that
+    does not include what is live - you are behind, or on another branch - is refused rather
+    than rolling a colleague's work back (*Deploy anyway…* overrides it). A short-lived
+    `.sitekeeper-lock` stops two deploys running at once. Rules are remembered per connection and armed again next time you open the tab,
     synced folders are marked ⟳ in the pane, and *Synced folders…* lists everything with its
     trigger. `Ctrl+Shift+S` syncs the folder you are looking at once, without arming it.
     A rule can cover the folder **with its subfolders**, or **only the files sitting in
@@ -457,7 +461,7 @@ installer once ended up wrapping a 1.1.0 exe.
 ```powershell
 .\build_release.ps1                  # -> dist_onefile_upx\Sitekeeper.exe + release\*.zip
 powershell -ExecutionPolicy Bypass -File installer\build.ps1
-                                     # -> installer\Sitekeeper-1.14.0-Setup.exe
+                                     # -> installer\Sitekeeper-1.15.0-Setup.exe
 ```
 
 It builds from the virtual environment at `%USERPROFILE%\.venvs\mysqlrunner`, which needs

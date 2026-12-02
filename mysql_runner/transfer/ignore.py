@@ -49,6 +49,16 @@ DEFAULT_PATTERNS = (
     "storage/framework/cache/",
 )
 
+#: Sitekeeper's own bookkeeping in a deployed folder: which commit is live
+#: there, and the lock held while a deploy runs (see deploymarker.py). These
+#: are excluded from every upload, download, comparison and removal pass,
+#: whatever the rules say and with the built-ins switched off too. A full sync
+#: with "delete on the server" would otherwise remove them as files the local
+#: side does not have, and a download would carry a stale marker into the
+#: working tree for the next sync to push back over the real one.
+DEPLOY_MARKER = ".sitekeeper-deployed"
+DEPLOY_LOCK = ".sitekeeper-lock"
+
 
 @dataclass(frozen=True)
 class Rule:
@@ -142,9 +152,12 @@ class IgnoreRules:
         clean = _normalize(relpath)
         if not clean:
             return False
+        parts = clean.split("/")
+        # Before ``allowed``: nobody can be asked "send it anyway" about these.
+        if any(is_bookkeeping(part) for part in parts):
+            return True
         if clean in self.allowed:
             return False
-        parts = clean.split("/")
         for depth in range(1, len(parts) + 1):
             candidate = "/".join(parts[:depth])
             leaf = depth == len(parts)
@@ -175,6 +188,19 @@ class IgnoreRules:
 
     def __len__(self) -> int:
         return len(self.rules)
+
+
+def is_bookkeeping(name: str) -> bool:
+    """Whether one path component is Sitekeeper's deploy marker or lock.
+
+    The marker's scratch copies count too - it is written to a temporary name
+    and renamed into place, and a write cut short leaves that name behind.
+    """
+    return (
+        name == DEPLOY_MARKER
+        or name.startswith(DEPLOY_MARKER + ".")
+        or name == DEPLOY_LOCK
+    )
 
 
 # ----- writing ------------------------------------------------------------

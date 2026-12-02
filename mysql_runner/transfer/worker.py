@@ -38,10 +38,12 @@ from PyQt6.QtCore import QObject, Qt, pyqtSignal, pyqtSlot
 
 from mysql_runner.storage.models import ConnectionKind
 from mysql_runner.transfer.base import RemoteFS, TransferError, Unsupported
-from mysql_runner.transfer import backends, hostkeys
+from mysql_runner.transfer import backends, deploymarker, hostkeys
 from mysql_runner.transfer.history import HistoryStore
 from mysql_runner.transfer.ignore import IgnoreRules
 from mysql_runner.transfer.pool import (
+    KEPT_EXISTING,
+    JobState,
     PoolEvents,
     PoolOptions,
     TransferItem,
@@ -214,6 +216,15 @@ class TransferWorker(QObject):
     folders_failed = pyqtSignal(str, str)
     #: The connection has been closed.
     closed = pyqtSignal()
+    #: A commit deploy's gate: (token, deploymarker.Gate).
+    deploy_gate_ready = pyqtSignal(str, object)
+    #: Every file of a commit deploy's batch has finished: (token, summary).
+    #: The summary is a dict: done, failed (messages), kept (names the
+    #: overwrite setting left alone), cancelled, unsent (names that never
+    #: became queue items), error.
+    deploy_batch_done = pyqtSignal(str, object)
+    #: A commit deploy was closed on the server: (token, deploymarker.Closed).
+    deploy_finished = pyqtSignal(str, object)
 
     def __init__(
         self,
@@ -249,6 +260,13 @@ class TransferWorker(QObject):
         # thousands of times a second; the header showing a rate and a time
         # remaining wants a few updates a second and no more.
         self._stats_sent = 0.0
+        # Commit deploys need to know when *their* files are done, not when
+        # the queue as a whole drains - other uploads can be in it too. Item
+        # ids are registered under the deploy's token before the pool sees
+        # them, and finished items arrive on pool threads, hence the lock.
+        self._batches: dict[str, dict] = {}
+        self._batch_of: dict[str, str] = {}
+        self._batch_lock = threading.Lock()
         # Queued explicitly: the emit comes from a pool thread and the
         # listing has to happen on the thread this object lives on.
         self._refresh_listing.connect(
@@ -831,6 +849,44 @@ class TransferWorker(QObject):
             self.op_failed.emit(f"{item.name}: {item.error}")
         elif item.state == JobState.SKIPPED and item.note:
             self.op_done.emit(f"{item.name}: {item.note}")
+        if item.state.finished:
+            self._note_batch_item(item)
+
+    def _note_batch_item(self, item) -> None:
+        """Count one finished item against the deploy batch it belongs to."""
+        with self._batch_lock:
+            token = self._batch_of.pop(item.id, None)
+            batch = self._batches.get(token) if token else None
+            if batch is None:
+                return
+            batch["pending"].discard(item.id)
+            if item.state == JobState.DONE:
+                batch["done"] += 1
+            elif item.state == JobState.FAILED:
+                batch["failed"].append(f"{item.name}: {item.error or 'failed'}")
+            elif item.state == JobState.CANCELLED:
+                batch["cancelled"] = True
+            elif item.state == JobState.SKIPPED:
+                if item.note == KEPT_EXISTING:
+                    batch["kept"].append(item.name)
+                else:
+                    batch["done"] += 1  # already up to date
+            if batch["pending"]:
+                return
+            self._batches.pop(token, None)
+            summary = {key: value for key, value in batch.items() if key != "pending"}
+        self.deploy_batch_done.emit(token, summary)
+
+    def _report_batch(self, batch: str, **summary) -> None:
+        """Report a deploy batch that never reached the pool, or reached it empty."""
+        if not batch:
+            return
+        result = {
+            "done": 0, "failed": [], "kept": [], "cancelled": False,
+            "unsent": [], "error": "",
+        }
+        result.update(summary)
+        self.deploy_batch_done.emit(batch, result)
 
     def _on_pool_progress(self, item) -> None:
         self.progress.emit(item.name, item.transferred, item.size)
@@ -1045,10 +1101,26 @@ class TransferWorker(QObject):
         started - a save, a commit, a comparison - has to be quiet: nobody
         asked to be taken anywhere.
         """
+        self._upload_groups(payload, remote_dir, quiet)
+
+    @pyqtSlot(str, object, str)
+    def deploy_upload(self, token: str, payload: object, remote_dir: str) -> None:
+        """A commit deploy's files: upload_groups, reported back as one batch.
+
+        The deploy only writes its marker once every one of these files has
+        arrived, so it is told when they have - by token, since other uploads
+        may share the queue and the queue draining says nothing about which.
+        """
+        self._upload_groups(payload, remote_dir, True, batch=token)
+
+    def _upload_groups(
+        self, payload: object, remote_dir: str, quiet: bool, *, batch: str = ""
+    ) -> None:
         fs = self._ensure_session()
         pool = self._ensure_pool()
         if fs is None or pool is None:
             self._fail_queue()
+            self._report_batch(batch, error=NOT_CONNECTED)
             return
         groups, rules, origin = _split_groups(payload)
         self._cancelled = False
@@ -1084,7 +1156,7 @@ class TransferWorker(QObject):
             # go up last: that used to leave the pane inside an arbitrary
             # folder, and the next push aimed at /admin/admin/file.
             self._last_listing = remote_dir
-        self._start_queue(pool, jobs, skipped, origin)
+        self._start_queue(pool, jobs, skipped, origin, batch=batch)
 
     def _start_queue(
         self,
@@ -1092,6 +1164,8 @@ class TransferWorker(QObject):
         jobs: list[TransferItem],
         skipped: list[str],
         origin: str = "",
+        *,
+        batch: str = "",
     ) -> None:
         if self._cancelled:
             # Cancel was pressed while the tree was still being walked. The
@@ -1100,6 +1174,7 @@ class TransferWorker(QObject):
             self.queue_started.emit(0, origin)
             self.queue_finished.emit(0, 0, True)
             self._cancelled = False
+            self._report_batch(batch, cancelled=True)
             return
         self._queue_totals = [len(jobs), 0, 0]
         self.queue_started.emit(len(jobs), origin)
@@ -1112,9 +1187,20 @@ class TransferWorker(QObject):
             self.queue_finished.emit(0, 0, False)
             if skipped:
                 self.op_failed.emit(_skip_reason(skipped))
+            self._report_batch(batch, unsent=list(skipped))
             return
         if skipped:
             self.op_done.emit(_skip_reason(skipped))
+        if batch:
+            # Registered before the pool can finish any of them.
+            with self._batch_lock:
+                self._batches[batch] = {
+                    "pending": {job.id for job in jobs},
+                    "done": 0, "failed": [], "kept": [], "cancelled": False,
+                    "unsent": list(skipped), "error": "",
+                }
+                for job in jobs:
+                    self._batch_of[job.id] = batch
         # A new run starts from a clean slate: what the last one finished stays
         # visible in the panel's history, but the pool - and so the counters -
         # should speak about the work at hand, not everything since connecting.
@@ -1271,8 +1357,15 @@ class TransferWorker(QObject):
         self._ops_fs = spec.connected()
         return self._ops_fs
 
-    def _run_ops(self, label: str, job, *, refresh: str = "") -> None:
+    def _run_ops(
+        self, label: str, job, *, refresh: str = "", on_error=None
+    ) -> None:
         """Run ``job(fs)`` off the worker thread and report what it returned.
+
+        ``on_error`` receives the message instead of ``op_failed`` when the
+        job - or opening the connection it needs - fails. A caller waiting on
+        an answer of its own, a commit deploy above all, must always get one:
+        a failure that only reached the status line left it waiting for good.
 
         Serialised rather than refused: two deletes in a row are a perfectly
         ordinary thing to ask for, and the second one waiting a moment is a
@@ -1284,19 +1377,21 @@ class TransferWorker(QObject):
         connection and this is not that thread.
         """
 
+        report = on_error if on_error is not None else self.op_failed.emit
+
         def runner() -> None:
             message = ""
             with self._ops_lock:
                 try:
                     message = job(self._ops_connection())
                 except Unsupported as exc:
-                    self.op_failed.emit(str(exc))
+                    report(str(exc))
                     return
                 except (TransferError, OSError) as exc:
-                    self.op_failed.emit(str(exc))
+                    report(str(exc))
                     return
                 except Exception as exc:
-                    self.op_failed.emit(str(exc) or exc.__class__.__name__)
+                    report(str(exc) or exc.__class__.__name__)
                     return
                 finally:
                     # close_connection will not wait for a job this long, so
@@ -1524,6 +1619,85 @@ class TransferWorker(QObject):
             return f"Removed {removed} file(s) on the server" if removed else ""
 
         self._run_ops("sync-delete", job)
+
+    # ----- commit deploys: the marker and the lock ---------------------------
+    @pyqtSlot(str, object)
+    def deploy_gate(self, token: str, request: object) -> None:
+        """Before a commit deploy: read the server's marker, take its lock.
+
+        ``request`` is a dict: root (the deploy's remote folder), lock (a
+        deploymarker.LockInfo) and break_lock. On the operations connection,
+        so it waits its turn behind a delete rather than being refused the way
+        a busy tool channel refuses.
+        """
+        values = request if isinstance(request, dict) else {}
+        root = str(values.get("root", ""))
+        info = values.get("lock")
+        if not isinstance(info, deploymarker.LockInfo):
+            info = deploymarker.my_lock()
+        if self._spec is None or not root:
+            self.deploy_gate_ready.emit(
+                token, deploymarker.Gate(error=NOT_CONNECTED if root else "No folder.")
+            )
+            return
+
+        def job(remote: RemoteFS) -> str:
+            gate = deploymarker.open_gate(
+                remote, root, info, break_lock=bool(values.get("break_lock"))
+            )
+            self.deploy_gate_ready.emit(token, gate)
+            return ""
+
+        self._run_ops(
+            "deploy-gate",
+            job,
+            on_error=lambda message: self.deploy_gate_ready.emit(
+                token, deploymarker.Gate(error=message)
+            ),
+        )
+
+    @pyqtSlot(str, object)
+    def deploy_finish(self, token: str, request: object) -> None:
+        """After a commit deploy: removals, the new marker, and the lock let go.
+
+        ``request`` is a dict: root, removals (remote paths), marker (a
+        deploymarker.DeployMarker, or None to leave the marker as it is) and
+        release (whether this deploy holds the lock).
+        """
+        values = request if isinstance(request, dict) else {}
+        root = str(values.get("root", ""))
+        removals = [str(path) for path in values.get("removals") or [] if path]
+        marker = values.get("marker")
+        if not isinstance(marker, deploymarker.DeployMarker):
+            marker = None
+        if self._spec is None or not root:
+            self.deploy_finished.emit(
+                token, deploymarker.Closed(error=NOT_CONNECTED if root else "No folder.")
+            )
+            return
+
+        def job(remote: RemoteFS) -> str:
+            closed = deploymarker.close_gate(
+                remote,
+                root,
+                marker=marker,
+                removals=removals,
+                release=bool(values.get("release")),
+                on_progress=self._ops_ticker("Removing"),
+            )
+            if closed.removed and self._last_listing:
+                # As delete_quietly: only the directory already on show.
+                self._refresh_listing.emit(self._last_listing)
+            self.deploy_finished.emit(token, closed)
+            return ""
+
+        self._run_ops(
+            "deploy-finish",
+            job,
+            on_error=lambda message: self.deploy_finished.emit(
+                token, deploymarker.Closed(error=message)
+            ),
+        )
 
     @pyqtSlot(str)
     def request_digest(self, remote_path: str) -> None:

@@ -4,6 +4,57 @@ All notable changes to Sitekeeper are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/) and
 [Semantic Versioning](https://semver.org/).
 
+## [1.15.0] - 2026-12-02
+
+### Added
+- **Two people can deploy one folder on commit without undoing each other.**
+  Commit sync used to send "what changed between my last HEAD and my new
+  one", read from the working tree, with no idea what was on the server. With
+  two people that went wrong in two ways. Pulling a commit a colleague had
+  already deployed sent it all again. Worse: committing on top of code you had
+  not pulled sent your older copy of their files back over theirs, so the live
+  site matched neither commit and nobody was told.
+
+  Each commit deploy now leaves `.sitekeeper-deployed` in the synced folder on
+  the server: the commit that is live, its branch, who deployed it and when.
+  It is written only once every file has arrived and every removal has gone
+  through. The next deploy reads it first:
+  - **Same commit:** nothing is sent - "already live, deployed by A at 14:05".
+  - **An older commit yours includes:** everything since *that* commit goes
+    up. Commits made while Sitekeeper was closed are caught up this way too.
+  - **A commit yours does not include** (you are behind, on another branch,
+    or have not pulled): **not deployed**. The strip says why and offers
+    **Deploy anyway…**, which asks once more before replacing what is live.
+
+  A deploy also holds `.sitekeeper-lock` on the folder while it runs, so two
+  commits in the same minute cannot both pass that check. The second one is
+  told who is deploying and can try again; a lock older than ten minutes,
+  most likely left by a crash, can be broken. A lock this tab left behind
+  itself, after losing the connection mid-deploy, is taken back without
+  asking; one naming you from another tab or an earlier run is offered.
+
+  When the server cannot be checked - the marker is there but will not read,
+  or the connection drops at that moment - nothing is deployed, and the strip
+  offers **Try again** or **Deploy without checking**. A server that refuses
+  to create the lock at all (some FTP servers reject names starting with a
+  dot) deploys as before, without a marker, and the activity log says so.
+
+  This covers armed folders, the "push this commit" offer, and commits made
+  while the connection was down, which used to be caught up by uploading the
+  whole working folder and now go through the same check.
+
+### Changed
+- **A failed upload no longer half-finishes a commit deploy.** Removals now
+  wait until every upload has arrived, and if any file failed, nothing is
+  removed and the server is not marked as being at that commit - the next
+  commit sends it all again.
+- **The deploy marker and lock are never synced.** They are left out of every
+  upload, download, comparison and removal, whatever the ignore rules say,
+  so a full sync with "delete on the server" cannot remove them and a
+  download cannot bring a stale marker home.
+- **Publishing files from git history** leaves the marker alone: it sends the
+  files you pick, not a whole commit.
+
 ## [1.14.0] - 2026-11-25
 
 ### Added

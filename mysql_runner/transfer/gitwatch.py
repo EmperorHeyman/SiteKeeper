@@ -161,6 +161,82 @@ def commit_changes(
     return changes
 
 
+#: How a server's deployed commit relates to the one about to be deployed.
+SAME = "same"          # already live
+FORWARD = "forward"    # the new commit contains the deployed one: go ahead
+BEHIND = "behind"      # the server has a newer commit of this same line
+DIVERGED = "diverged"  # two different histories since a common ancestor
+UNKNOWN = "unknown"    # git cannot say - the deployed commit is not here
+NO_GIT = "nogit"       # git could not be run at all
+
+
+def commit_relation(repo_root: str, deployed: str, new: str) -> str:
+    """Where ``new`` stands relative to ``deployed``, the commit already live.
+
+    This is the check that makes a deploy refuse to roll the server back: a
+    colleague deployed X, you have not pulled it, and your commit Y would put
+    the older files back on top of theirs. Git answers it with
+    ``merge-base --is-ancestor``, both ways round.
+
+    A deployed commit this repository has never seen comes back UNKNOWN - the
+    usual reason is simply not having pulled yet - and so does any answer git
+    cannot give with confidence. In a shallow clone "not an ancestor" may only
+    mean "not fetched deep enough", so that is UNKNOWN too, never DIVERGED.
+    """
+    deployed, new = deployed.strip().lower(), new.strip().lower()
+    if not deployed or not new:
+        return UNKNOWN
+    if deployed == new or (
+        min(len(deployed), len(new)) >= 7
+        and (deployed.startswith(new) or new.startswith(deployed))
+    ):
+        return SAME
+    if not (_looks_like_sha(deployed) and _looks_like_sha(new)):
+        return UNKNOWN
+    known = _git_status(repo_root, ["cat-file", "-e", f"{deployed}^{{commit}}"])
+    if known is None:
+        return NO_GIT
+    if known != 0:
+        return UNKNOWN
+    ahead = _git_status(repo_root, ["merge-base", "--is-ancestor", deployed, new])
+    if ahead is None:
+        return NO_GIT
+    if ahead == 0:
+        return FORWARD
+    if ahead != 1:
+        return UNKNOWN
+    behind = _git_status(repo_root, ["merge-base", "--is-ancestor", new, deployed])
+    if behind == 0:
+        return BEHIND
+    if behind != 1:
+        return UNKNOWN
+    return UNKNOWN if _is_shallow(repo_root) else DIVERGED
+
+
+def _git_status(repo_root: str, args: list[str]) -> int | None:
+    """Exit status of one quiet git command, or None when git cannot run."""
+    if not repo_root:
+        return None
+    import subprocess
+
+    creationflags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
+    try:
+        result = subprocess.run(
+            ["git", "-C", repo_root, *args],
+            capture_output=True,
+            timeout=30,
+            creationflags=creationflags,
+        )
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    return result.returncode
+
+
+def _is_shallow(repo_root: str) -> bool:
+    gdir = git_dir(repo_root)
+    return bool(gdir) and os.path.exists(os.path.join(gdir, "shallow"))
+
+
 def reflog_detail(gdir: str, commit: str) -> str:
     """What the reflog says about the move to ``commit`` ("commit: fix login").
 
