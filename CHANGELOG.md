@@ -4,6 +4,24 @@ All notable changes to Sitekeeper are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/) and
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **A Mac build.** Sitekeeper for macOS, for Apple Silicon and for Intel,
+  as disk images on the GitHub release page, starting with 1.16.0. It is
+  built and tested on GitHub's own Macs whenever a version is tagged, so
+  nobody has to build it on a Mac by hand. The app is not signed with an
+  Apple certificate, so macOS stops it the first time; the release notes
+  say how to let it through. On a Mac the vault always has a master
+  password, there is no SQL Server console or WinSCP import, and the app
+  does not update itself.
+
+### Changed
+- **The update check stays off where there is nothing to install.** The
+  update manifest names a Windows installer, so on other systems the
+  automatic check, *Tools ▸ Check for updates…* and the Updates settings
+  are not there at all.
+
 ## [1.16.0] - 2026-12-03
 
 ### Added

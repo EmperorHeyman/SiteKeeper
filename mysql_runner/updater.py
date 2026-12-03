@@ -104,6 +104,16 @@ def is_newer(candidate: str, current: str = __version__) -> bool:
     return version_tuple(candidate) > version_tuple(current)
 
 
+def supported() -> bool:
+    """Whether this platform has anything to update from.
+
+    The manifest names a Windows installer. A Mac build has nothing it could
+    run, so it neither checks nor offers; new Mac builds come from the GitHub
+    releases page instead.
+    """
+    return sys.platform == "win32"
+
+
 def due(last_check: float, now: float | None = None) -> bool:
     """Whether an automatic check is due, given when the last one succeeded."""
     now = time.time() if now is None else now

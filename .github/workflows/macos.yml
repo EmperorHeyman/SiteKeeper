@@ -1,0 +1,136 @@
+# Builds Sitekeeper for macOS and attaches it to the GitHub release.
+#
+# PyInstaller cannot cross-compile, so the Mac app is built here, on GitHub's
+# Macs: one for Apple Silicon, one for Intel. Each build is smoke-tested twice -
+# from source (every module imports, the main window and an SFTP tab come up)
+# and as the finished .app (it starts and stays up) - and only when both builds
+# pass are the disk images attached to the release for the version in
+# mysql_runner/__init__.py. A failing build publishes nothing.
+#
+# Runs on every version tag pushed, on pushes to the mac-build branch, and by
+# hand from the Actions tab.
+name: macOS build
+
+on:
+  push:
+    tags: ["[0-9]*"]
+    branches: [mac-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: AppleSilicon
+          - runner: macos-15-intel
+            arch: Intel
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Read the version
+        run: echo "VERSION=$(python -c 'import mysql_runner; print(mysql_runner.__version__)')" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          # pyodbc needs unixODBC and Microsoft's driver on a Mac; without it
+          # only the SQL Server console says what is missing.
+          grep -iv '^pyodbc' requirements.txt > "$RUNNER_TEMP/requirements-mac.txt"
+          python -m pip install --upgrade pip
+          # Wheels only for cryptography, and wheels first for the rest. Where
+          # the newest cryptography has no wheel (Intel Macs), pip would build
+          # it against Homebrew's OpenSSL; the bundle then holds Python's older
+          # libssl under the same name and the app dies at start with
+          # "Symbol not found: _SSL_get0_group_name". The wheels carry their
+          # own OpenSSL inside.
+          bash .github/scripts/run_logged.sh "Install dependencies" \
+            python -m pip install --prefer-binary --only-binary=cryptography \
+              -r "$RUNNER_TEMP/requirements-mac.txt" pillow
+          python -c "import cryptography, ssl; print('cryptography', cryptography.__version__, '|', ssl.OPENSSL_VERSION)"
+
+      - name: Smoke test from source
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: bash .github/scripts/run_logged.sh "Smoke test from source" python .github/scripts/mac_smoke.py
+
+      - name: Build Sitekeeper.app
+        run: bash .github/scripts/run_logged.sh "Build Sitekeeper.app" pyinstaller SitekeeperMac.spec --noconfirm --clean
+
+      - name: Check the code signature
+        run: |
+          # Apple Silicon refuses to start code without at least an ad-hoc
+          # signature, and a broken one reads as "Sitekeeper is damaged".
+          if ! codesign --verify --deep --strict --verbose=2 dist/Sitekeeper.app; then
+            echo "Signature does not verify; signing ad hoc again"
+            codesign --force --deep --sign - dist/Sitekeeper.app
+            bash .github/scripts/run_logged.sh "Check the code signature" \
+              codesign --verify --deep --strict --verbose=2 dist/Sitekeeper.app
+          fi
+
+      - name: Smoke test the built app
+        run: bash .github/scripts/run_logged.sh "Smoke test the built app" bash .github/scripts/smoke_app.sh dist/Sitekeeper.app
+
+      - name: Make the disk image
+        run: |
+          stage="$RUNNER_TEMP/dmg"
+          mkdir -p "$stage"
+          ditto dist/Sitekeeper.app "$stage/Sitekeeper.app"
+          ln -s /Applications "$stage/Applications"
+          dmg="Sitekeeper-$VERSION-macOS-${{ matrix.arch }}.dmg"
+          # hdiutil on CI Macs now and then reports "Resource busy"; a retry clears it.
+          for attempt in 1 2 3; do
+            if hdiutil create -volname "Sitekeeper $VERSION" -srcfolder "$stage" -ov -format UDZO "$dmg"; then
+              ls -l "$dmg"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error title=Make the disk image failed::hdiutil create failed three times"
+          exit 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sitekeeper-macOS-${{ matrix.arch }}
+          path: Sitekeeper-*-macOS-*.dmg
+          if-no-files-found: error
+
+  publish:
+    name: Attach to the release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dmg
+          merge-multiple: true
+
+      - name: Attach the disk images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import mysql_runner; print(mysql_runner.__version__)')
+          ls -l dmg
+          if ! gh release view "$version" >/dev/null 2>&1; then
+            python3 .github/scripts/release_notes.py "$version" > "$RUNNER_TEMP/notes.md"
+            # --verify-tag: the release belongs to the version's tag, never to
+            # a tag made up here from whatever commit this run is on.
+            bash .github/scripts/run_logged.sh "Create the release" \
+              gh release create "$version" --verify-tag --title "Sitekeeper $version" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          bash .github/scripts/run_logged.sh "Upload the disk images" \
+            gh release upload "$version" dmg/*.dmg --clobber

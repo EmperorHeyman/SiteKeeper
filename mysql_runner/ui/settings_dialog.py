@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from mysql_runner import updater
 from mysql_runner.crypto import vault as vault_mod
 from mysql_runner.storage.settings import (
     MAX_TRANSFER_RATE_KB,
@@ -165,6 +166,8 @@ class SettingsDialog(QDialog):
         self._check_updates.setChecked(settings.check_for_updates)
         updates_form.addRow(self._check_updates)
         layout.addWidget(updates)
+        # Nothing to check on a Mac: see updater.supported().
+        updates.setVisible(updater.supported())
         layout.addStretch(1)
 
         # ----- File transfer ---------------------------------------------

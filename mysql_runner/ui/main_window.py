@@ -526,6 +526,7 @@ class MainWindow(QMainWindow):
         update_action = QAction("Check for &updates…", self)
         update_action.setToolTip("See whether a newer Sitekeeper has been released")
         update_action.triggered.connect(lambda: self._check_for_updates(manual=True))
+        update_action.setVisible(updater.supported())
         tools_menu.addAction(update_action)
 
     def _build_shortcuts(self) -> None:
@@ -2014,14 +2015,17 @@ class MainWindow(QMainWindow):
         self._update_checked.connect(self._on_update_checked)
         self._update_progress.connect(self._on_update_progress)
         self._update_downloaded.connect(self._on_update_downloaded)
-        QTimer.singleShot(8000, lambda: self._check_for_updates(manual=False))
         self._update_timer = QTimer(self)
         self._update_timer.setInterval(6 * 60 * 60 * 1000)
         self._update_timer.timeout.connect(lambda: self._check_for_updates(manual=False))
-        self._update_timer.start()
+        if updater.supported():
+            QTimer.singleShot(8000, lambda: self._check_for_updates(manual=False))
+            self._update_timer.start()
 
     def _check_for_updates(self, *, manual: bool) -> None:
         """Ask the site for the newest release, off the GUI thread."""
+        if not updater.supported():
+            return
         if self._update_checking:
             if manual:
                 self.statusBar().showMessage("Already checking for updates…", 4000)
