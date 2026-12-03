@@ -27,7 +27,7 @@ RewriteRule ^README\.md$ - [R=404,L]
 
 # /download and /download/ hand out the newest installer - a link that never goes
 # stale. Change the file name here with each release, together with the page.
-RewriteRule ^download/?$ https://%{HTTP_HOST}/download/Sitekeeper-1.15.0-Setup.exe [R=302,L]
+RewriteRule ^download/?$ https://%{HTTP_HOST}/download/Sitekeeper-1.16.0-Setup.exe [R=302,L]
 
 # Folders without the trailing slash (/wiki): add it here, on https.
 # Apache's own slash redirect would say http:// - it can't see the TLS proxy -
@@ -38,6 +38,8 @@ RewriteRule ^(.+[^/])$ https://%{HTTP_HOST}/$1/ [R=301,L]
 
 AddDefaultCharset utf-8
 AddType application/x-msdownload .exe
+AddType application/json .json
+AddType text/plain .sig
 AddType font/woff2 .woff2
 AddType text/plain .txt
 
@@ -60,6 +62,11 @@ AddType text/plain .txt
   # The pages name the current installer and its checksum, so a release must
   # show up the moment it is uploaded: always revalidate (cheap - it's a 304).
   <FilesMatch "\.html$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+  # What the app checks for updates. A cached copy would hold a release back,
+  # and the manifest and its signature must always arrive as a matching pair.
+  <FilesMatch "^latest\.json(\.sig)?$">
     Header set Cache-Control "no-cache"
   </FilesMatch>
   <FilesMatch "\.(css|png|ico)$">

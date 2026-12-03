@@ -660,7 +660,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
     </svg>
     <span>Sitekeeper</span>
   </a>
-  <span class="version">v1.15.0</span>
+  <span class="version">v1.16.0</span>
   <span class="bar-spacer"></span>
   <div class="filter">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -743,7 +743,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
 
 <section id="top">
 <div data-l="en">
-  <p class="eyebrow">Handbook · version 1.15.0</p>
+  <p class="eyebrow">Handbook · version 1.16.0</p>
   <h1>Sitekeeper</h1>
   <p class="lede">
     Save a server once - encrypted locally - then double-click it. What opens
@@ -757,7 +757,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
     <span class="pill">Windows</span>
     <span class="pill">Python 3.10+</span>
     <span class="pill">MIT licensed</span>
-    <span class="pill new">1.15.0 · Two people can deploy one folder safely</span>
+    <span class="pill new">1.16.0 · Sitekeeper updates itself</span>
   </div>
 
   <div class="kinds">
@@ -821,7 +821,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
   </p>
 </div>
 <div data-l="cs" lang="cs">
-  <p class="eyebrow">Příručka · verze 1.15.0</p>
+  <p class="eyebrow">Příručka · verze 1.16.0</p>
   <h1>Sitekeeper</h1>
   <p class="lede">
     Server uložíte jednou - zašifrovaně, přímo ve svém počítači - a pak na něj
@@ -835,7 +835,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
     <span class="pill">Windows</span>
     <span class="pill">Python 3.10+</span>
     <span class="pill">licence MIT</span>
-    <span class="pill new">1.15.0 · Dva lidé můžou bezpečně nasazovat jednu složku</span>
+    <span class="pill new">1.16.0 · Sitekeeper se aktualizuje sám</span>
   </div>
 
   <div class="kinds">
@@ -937,6 +937,26 @@ python main.py</code></pre>
     </table>
   </div>
   <p>You can switch between the two later in Settings; the stored servers survive either way.</p>
+
+  <h3>Updates <span class="pill new">new in 1.16.0</span></h3>
+  <p>
+    Sitekeeper looks for a new version a few seconds after it opens and then
+    about once a day. When there is one, an <strong>Update to x.y.z</strong>
+    button appears at the right of the status bar: it shows what is new and
+    offers <strong>Update now</strong>, <strong>Skip this version</strong> or
+    <strong>Later</strong>. Update now downloads the installer, checks it,
+    closes Sitekeeper, installs and opens it again; Windows asks for permission
+    first. It will not close in the middle of a transfer or a commit deploy.
+    <em>Tools ▸ Check for updates…</em> asks straight away, and
+    <em>Settings ▸ General ▸ Updates</em> turns the automatic check off.
+  </p>
+  <p>
+    The release information is signed with Sitekeeper's own release key, and
+    nothing else is trusted: an update that is not signed with it, an
+    installer from anywhere but this site, or a version older than yours is
+    ignored, and a download whose checksum does not match is deleted rather
+    than run.
+  </p>
 </div>
 <div data-l="cs" lang="cs">
   <h2>Instalace a první spuštění</h2>
@@ -972,6 +992,26 @@ python main.py</code></pre>
     </table>
   </div>
   <p>Mezi oběma možnostmi můžete později přepnout v okně Settings; uložené servery zůstanou zachované v obou případech.</p>
+
+  <h3>Aktualizace <span class="pill new">novinka v 1.16.0</span></h3>
+  <p>
+    Sitekeeper se pár sekund po spuštění a pak zhruba jednou denně podívá, jestli
+    nevyšla nová verze. Když ano, objeví se vpravo ve stavovém řádku tlačítko
+    <strong>Update to x.y.z</strong>: ukáže, co je nového, a nabídne
+    <strong>Update now</strong>, <strong>Skip this version</strong> nebo
+    <strong>Later</strong>. Update now stáhne instalátor, ověří ho, zavře
+    Sitekeeper, nainstaluje novou verzi a znovu ji spustí; Windows se předtím
+    zeptají na povolení. Uprostřed přenosu nebo nasazování commitu se nezavře.
+    <em>Tools ▸ Check for updates…</em> se zeptá hned a
+    <em>Settings ▸ General ▸ Updates</em> automatickou kontrolu vypne.
+  </p>
+  <p>
+    Informace o vydání jsou podepsané vlastním klíčem Sitekeeperu a ničemu
+    jinému se nevěří: aktualizace, která tímto klíčem podepsaná není, instalátor
+    odjinud než z tohoto webu nebo verze starší než ta vaše se ignorují a
+    stažený soubor, jehož kontrolní součet nesedí, se smaže, místo aby se
+    spustil.
+  </p>
 </div>
 </section>
 
@@ -2756,7 +2796,7 @@ Authorization: Bearer &lt;ticket&gt;
 Accept: application/json
 Cache-Control: no-store
 Connection: close
-User-Agent: Sitekeeper/1.15.0 (Windows)</code></pre>
+User-Agent: Sitekeeper/1.16.0 (Windows)</code></pre>
 
   <p>Enforced by the app, none of it negotiable:</p>
   <ul>
@@ -2840,7 +2880,7 @@ Authorization: Bearer &lt;ticket&gt;
 Accept: application/json
 Cache-Control: no-store
 Connection: close
-User-Agent: Sitekeeper/1.15.0 (Windows)</code></pre>
+User-Agent: Sitekeeper/1.16.0 (Windows)</code></pre>
 
   <p>Vynucuje to aplikace a nic z toho není k vyjednávání:</p>
   <ul>
@@ -3684,7 +3724,7 @@ example.cz - pma      = https://pma.cloudcore.cz/</code></pre>
 </section>
 
 <footer>
-  <span>Sitekeeper 1.15.0 -<span data-l="en">MIT licensed</span><span data-l="cs">licence MIT</span></span>
+  <span>Sitekeeper 1.16.0 -<span data-l="en">MIT licensed</span><span data-l="cs">licence MIT</span></span>
   <a href="https://rapl-group.eu/">RAPL Group, s.r.o.</a>
   <span data-l="en">Handbook last revised 28 October 2026</span>
   <span data-l="cs">Poslední revize příručky 28. října 2026</span>

@@ -67,3 +67,20 @@ if ($out -match '^[A-Za-z]:' -and (Get-Item $out).PSDrive.DisplayRoot) {
 }
 
 Write-Host "Built: $out ($([math]::Round((Get-Item $out).Length/1MB)) MB)"
+
+# The update manifest the app checks: latest.json and its signature, written
+# to release\ (which git ignores) and uploaded from there exactly as written -
+# the signature covers the bytes. After the code signing above, because the
+# manifest carries the setup's SHA-256. Without the signing key on this
+# machine it says so and the build still succeeds; see make_update_manifest.py.
+$venvPy = Join-Path $env:USERPROFILE ".venvs\mysqlrunner\Scripts\python.exe"
+$manifestTool = Join-Path $PSScriptRoot "..\make_update_manifest.py"
+$releaseDir = Join-Path $PSScriptRoot "..\release"
+if (Test-Path $venvPy) {
+    & $venvPy $manifestTool sign $out --out $releaseDir
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "No update manifest was signed - installed copies will not be offered this release."
+    }
+} else {
+    Write-Warning "Build venv not found ($venvPy); no update manifest was signed."
+}

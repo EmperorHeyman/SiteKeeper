@@ -153,6 +153,18 @@ class SettingsDialog(QDialog):
         sec_form.addRow(self._change_btn)
 
         layout.addWidget(security)
+
+        # ----- Updates ---------------------------------------------------
+        updates = QGroupBox("Updates")
+        updates_form = QFormLayout(updates)
+        self._check_updates = QCheckBox("Check for new versions automatically")
+        self._check_updates.setToolTip(
+            "At start and about once a day. Only reads the release information "
+            "from the Sitekeeper site; nothing is installed without asking."
+        )
+        self._check_updates.setChecked(settings.check_for_updates)
+        updates_form.addRow(self._check_updates)
+        layout.addWidget(updates)
         layout.addStretch(1)
 
         # ----- File transfer ---------------------------------------------
@@ -488,6 +500,9 @@ class SettingsDialog(QDialog):
 
     def stay_logged_in(self) -> bool:
         return self._stay.isChecked()
+
+    def check_for_updates(self) -> bool:
+        return self._check_updates.isChecked()
 
     def protection_mode(self) -> str:
         return str(self._protection.currentData())

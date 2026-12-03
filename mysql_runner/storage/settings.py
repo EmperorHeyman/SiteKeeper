@@ -119,6 +119,17 @@ class Settings:
     # every update of a per-user install, the name does not.
     editor_program: str = ""
 
+    # ----- updates --------------------------------------------------------
+    # Look for a new version at start and then about once a day. Only ever
+    # reads two small files from the Sitekeeper site; installing is always
+    # asked about (see updater.py).
+    check_for_updates: bool = True
+    # A version the user chose to skip: it is not offered again by itself.
+    skipped_update: str = ""
+    # When the last check succeeded (epoch seconds), so restarting the app or
+    # unlocking it ten times a day does not mean ten checks.
+    last_update_check: float = 0.0
+
     @classmethod
     def load(cls) -> "Settings":
         path = settings_path()
@@ -165,6 +176,9 @@ class Settings:
             terminal_program=str(data.get("terminal_program", "") or ""),
             terminal_send_password=bool(data.get("terminal_send_password", True)),
             editor_program=str(data.get("editor_program", "") or ""),
+            check_for_updates=bool(data.get("check_for_updates", True)),
+            skipped_update=str(data.get("skipped_update", "") or ""),
+            last_update_check=cls._sane_time(data.get("last_update_check")),
         )
 
     # ----- validation -----------------------------------------------------
@@ -206,6 +220,15 @@ class Settings:
         except (TypeError, ValueError):
             return 0
         return max(0, min(MAX_TRANSFER_RATE_KB, rate))
+
+    @staticmethod
+    def _sane_time(value: object) -> float:
+        """A stored timestamp, or 0 (never) for anything that is not one."""
+        try:
+            stamp = float(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return 0.0
+        return stamp if stamp > 0 else 0.0
 
     @staticmethod
     def _sane_ids(value: object) -> list[str]:

@@ -4,6 +4,36 @@ All notable changes to Sitekeeper are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/) and
 [Semantic Versioning](https://semver.org/).
 
+## [1.16.0] - 2026-12-03
+
+### Added
+- **Sitekeeper updates itself.** It looks for a new version a few seconds
+  after it opens and then about once a day, and when there is one, an
+  **Update to x.y.z** button appears at the right of the status bar. It
+  shows what is new and offers **Update now**, **Skip this version** or
+  **Later**. Update now downloads the installer, checks it, closes
+  Sitekeeper, installs and opens it again - Windows asks for permission
+  first, and saying no there leaves everything as it was. It waits while a
+  transfer or a commit deploy is running rather than cutting it off.
+  **Tools ▸ Check for updates…** asks straight away, and *Settings ▸
+  General ▸ Updates* turns the automatic check off.
+
+  The release information is signed with Sitekeeper's own release key, and
+  the app trusts nothing else: an update whose signature does not verify,
+  whose installer is anywhere but the Sitekeeper site over https, or whose
+  version is not newer than the one running is ignored, and an installer
+  whose size or SHA-256 does not match is deleted, not run. A copy that is
+  not the installed one - run from source or from a build folder - is told
+  about the update and offered the installer to run itself.
+
+  This is the first version that can update itself, so it has to be
+  installed by hand once; every release after it arrives on its own.
+
+### Changed
+- **The installer can run silently and start the app afterwards**, which is
+  how updates use it. It also renames a running `sitekeeper-mcp.exe` out of
+  the way instead of failing on it - Claude Code keeps the MCP server open.
+
 ## [1.15.0] - 2026-12-02
 
 ### Added

@@ -9,8 +9,10 @@ a native MySQL console, or a dual-pane file transfer view.
 from __future__ import annotations
 
 import os
+import threading
+import time
 
-from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
+from PyQt6.QtCore import QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QColor,
@@ -30,6 +32,7 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QSplitter,
     QTabBar,
@@ -41,7 +44,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from mysql_runner import __version__
+from mysql_runner import __version__, updater
 from mysql_runner.crypto import vault as vault_mod
 from mysql_runner import connectiontest
 from mysql_runner.db import engines
@@ -67,6 +70,7 @@ from mysql_runner.ui.shell_target_dialog import ask_ssh_port
 from mysql_runner.ui import theme
 from mysql_runner.ui.sql_console_tab import SqlConsoleTab
 from mysql_runner.ui.testrunner import TestRunner
+from mysql_runner.ui import update_dialog
 from mysql_runner.ui.ssh_terminal_tab import SshTerminalTab
 from mysql_runner.transfer import backends, sftp_client
 from mysql_runner.web.browser_tab import BrowserTab
@@ -133,6 +137,14 @@ _KIND_BADGES = {
 class MainWindow(QMainWindow):
     """Sidebar list of saved connections plus a tab per open session."""
 
+    #: Update checks and downloads run on plain threads; these bring their
+    #: answers back to the GUI thread. (release or None, error or None,
+    #: whether the user asked), (bytes so far, total), and (installer path or
+    #: None, error or None, (release, can install itself)).
+    _update_checked = pyqtSignal(object, object, bool)
+    _update_progress = pyqtSignal(int, int)
+    _update_downloaded = pyqtSignal(object, object, object)
+
     def __init__(
         self,
         store: ServerStore,
@@ -167,6 +179,7 @@ class MainWindow(QMainWindow):
         self._refresh_server_list()
         self._apply_settings()
         self._start_bridge()
+        self._start_update_checks()
 
     def _size_to_screen(self) -> None:
         """Open at a size that suits the monitor, not a fixed 1200x800.
@@ -509,6 +522,11 @@ class MainWindow(QMainWindow):
         )
         mcp_action.triggered.connect(self._show_mcp_hint)
         tools_menu.addAction(mcp_action)
+        tools_menu.addSeparator()
+        update_action = QAction("Check for &updates…", self)
+        update_action.setToolTip("See whether a newer Sitekeeper has been released")
+        update_action.triggered.connect(lambda: self._check_for_updates(manual=True))
+        tools_menu.addAction(update_action)
 
     def _build_shortcuts(self) -> None:
         # Cycle tabs.
@@ -1561,6 +1579,7 @@ class MainWindow(QMainWindow):
         self._settings.ask_password_on_start = dialog.ask_password_on_start()
         self._settings.remember_password = dialog.remember_password()
         self._settings.stay_logged_in = dialog.stay_logged_in()
+        self._settings.check_for_updates = dialog.check_for_updates()
         # These three only mean something when there is a password to ask for,
         # and the dialog's (disabled) checkboxes still report their old state -
         # so normalise here, after the assignments above, rather than letting a
@@ -1974,8 +1993,245 @@ class MainWindow(QMainWindow):
                 return widget
         return None
 
+    # ----- updates -------------------------------------------------------
+    # Checking reads two small files from the site (see updater.py), a few
+    # seconds after the window opens and then about once a day - never on the
+    # way to showing the window. A new version shows up as a button in the
+    # status bar; nothing is downloaded until it is asked for, and nothing is
+    # installed without saying so first.
+    def _start_update_checks(self) -> None:
+        self._update_release: updater.Release | None = None
+        self._update_checking = False
+        self._update_cancel = False
+        self._update_progress_dialog: QProgressDialog | None = None
+        self._update_button = QPushButton()
+        self._update_button.setFlat(True)
+        self._update_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._update_button.setToolTip("See what is new, and install it")
+        self._update_button.setVisible(False)
+        self._update_button.clicked.connect(self._on_update_button)
+        self.statusBar().addPermanentWidget(self._update_button)
+        self._update_checked.connect(self._on_update_checked)
+        self._update_progress.connect(self._on_update_progress)
+        self._update_downloaded.connect(self._on_update_downloaded)
+        QTimer.singleShot(8000, lambda: self._check_for_updates(manual=False))
+        self._update_timer = QTimer(self)
+        self._update_timer.setInterval(6 * 60 * 60 * 1000)
+        self._update_timer.timeout.connect(lambda: self._check_for_updates(manual=False))
+        self._update_timer.start()
+
+    def _check_for_updates(self, *, manual: bool) -> None:
+        """Ask the site for the newest release, off the GUI thread."""
+        if self._update_checking:
+            if manual:
+                self.statusBar().showMessage("Already checking for updates…", 4000)
+            return
+        if not manual and (
+            not self._settings.check_for_updates
+            or not updater.due(self._settings.last_update_check)
+        ):
+            return
+        self._update_checking = True
+        if manual:
+            self.statusBar().showMessage("Checking for updates…")
+
+        def work() -> None:
+            release = error = None
+            try:
+                release = updater.check()
+            except updater.UpdateError as exc:
+                error = str(exc)
+            except Exception as exc:  # a check must never take the app down
+                error = f"{exc.__class__.__name__}: {exc}"
+            try:
+                self._update_checked.emit(release, error, manual)
+            except RuntimeError:
+                pass  # the window was closed (locked) while the check ran
+
+        threading.Thread(target=work, name="update-check", daemon=True).start()
+
+    def _on_update_checked(self, release: object, error: object, manual: bool) -> None:
+        self._update_checking = False
+        if error:
+            # An automatic check that fails says nothing: being offline, or
+            # behind a proxy, is not something to be told about every day.
+            if manual:
+                self.statusBar().clearMessage()
+                QMessageBox.warning(self, "Check for updates", str(error))
+            return
+        self._settings.last_update_check = time.time()
+        self._settings.save()
+        if not isinstance(release, updater.Release):
+            self._update_release = None
+            self._update_button.setVisible(False)
+            if manual:
+                self.statusBar().clearMessage()
+                QMessageBox.information(
+                    self,
+                    "Check for updates",
+                    f"Sitekeeper {__version__} is the newest version.",
+                )
+            return
+        self._update_release = release
+        if not manual and self._settings.skipped_update == release.version:
+            return
+        self._update_button.setText(f"⬆ Update to {release.version}")
+        self._update_button.setVisible(True)
+        if manual:
+            self.statusBar().clearMessage()
+            self._offer_update(release)
+        else:
+            self.statusBar().showMessage(
+                f"Sitekeeper {release.version} is available - click "
+                "the button on the right to see what is new.",
+                15000,
+            )
+
+    def _on_update_button(self) -> None:
+        if self._update_release is not None:
+            self._offer_update(self._update_release)
+
+    def _offer_update(self, release: updater.Release) -> None:
+        can_install, why_not = updater.can_install_itself()
+        answer = update_dialog.UpdateDialog(
+            release, __version__, can_install=can_install, why_not=why_not, parent=self
+        ).exec()
+        if answer == update_dialog.SKIP:
+            self._settings.skipped_update = release.version
+            self._settings.save()
+            self._update_button.setVisible(False)
+            self.statusBar().showMessage(
+                f"Skipping {release.version}. Tools ▸ Check for updates still offers it.",
+                8000,
+            )
+        elif answer == update_dialog.UPDATE:
+            self._start_update(release, can_install)
+
+    def _busy_reason(self) -> str:
+        """What would be cut off by quitting now, or "" when nothing would."""
+        for _pane, _index, widget in self._all_tabs():
+            busy = getattr(widget, "busy", None)
+            reason = busy() if callable(busy) else ""
+            if reason:
+                label = getattr(getattr(widget, "_profile", None), "label", "A tab")
+                return f"{label} is in the middle of {reason}"
+        return ""
+
+    def _start_update(self, release: updater.Release, can_install: bool) -> None:
+        if can_install:
+            busy = self._busy_reason()
+            if busy:
+                QMessageBox.information(
+                    self,
+                    "Update Sitekeeper",
+                    f"Not just now: {busy}. Update once it has finished - "
+                    "installing closes Sitekeeper.",
+                )
+                return
+        dialog = QProgressDialog(
+            f"Downloading Sitekeeper {release.version}…", "Cancel", 0, 100, self
+        )
+        dialog.setWindowTitle("Update Sitekeeper")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        dialog.setValue(0)
+        self._update_cancel = False
+        dialog.canceled.connect(lambda: setattr(self, "_update_cancel", True))
+        self._update_progress_dialog = dialog
+        dialog.show()
+
+        def work() -> None:
+            path = error = None
+            try:
+                path = updater.download(
+                    release,
+                    progress=lambda done, total: self._update_progress.emit(done, total),
+                    cancelled=lambda: self._update_cancel,
+                )
+            except updater.UpdateError as exc:
+                error = str(exc)
+            except Exception as exc:
+                error = f"{exc.__class__.__name__}: {exc}"
+            try:
+                self._update_downloaded.emit(path, error, (release, can_install))
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=work, name="update-download", daemon=True).start()
+
+    def _on_update_progress(self, done: int, total: int) -> None:
+        dialog = self._update_progress_dialog
+        if dialog is not None and total > 0:
+            dialog.setValue(min(100, int(done * 100 / total)))
+
+    def _on_update_downloaded(self, path: object, error: object, payload: object) -> None:
+        release, can_install = payload
+        dialog, self._update_progress_dialog = self._update_progress_dialog, None
+        if dialog is not None:
+            dialog.close()
+        if error:
+            if not self._update_cancel:
+                QMessageBox.warning(self, "Update Sitekeeper", str(error))
+            return
+        path = str(path)
+        if not can_install:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Information)
+            box.setWindowTitle("Update Sitekeeper")
+            box.setText(
+                f"Sitekeeper {release.version} was downloaded and checked:\n{path}"
+            )
+            box.setInformativeText("Run it to install the update.")
+            run = box.addButton("Run installer", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton(QMessageBox.StandardButton.Close)
+            box.exec()
+            if box.clickedButton() is run:
+                try:
+                    os.startfile(path)  # noqa: S606 - the user asked to run it
+                except OSError as exc:
+                    QMessageBox.warning(self, "Update Sitekeeper", str(exc))
+            return
+        # Checked again: a deploy may have started during the download.
+        busy = self._busy_reason()
+        if busy:
+            QMessageBox.information(
+                self,
+                "Update Sitekeeper",
+                f"The update is downloaded, but {busy}. Use the update button "
+                "again once it has finished.",
+            )
+            return
+        answer = QMessageBox.question(
+            self,
+            "Update Sitekeeper",
+            f"Sitekeeper will close, install {release.version} and open again.\n\n"
+            "Windows will ask for permission to install.",
+            QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Ok,
+        )
+        if answer != QMessageBox.StandardButton.Ok:
+            return
+        try:
+            # Started first, and only then do we quit: a "No" at the UAC
+            # prompt leaves Sitekeeper exactly as it was. The installer waits
+            # for this process to exit before it touches a file.
+            updater.launch_installer(path, release)
+        except updater.UpdateError as exc:
+            QMessageBox.warning(self, "Update Sitekeeper", str(exc))
+            return
+        self.statusBar().showMessage(f"Installing Sitekeeper {release.version}…")
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         """Stop worker threads before the window goes away."""
+        timer = getattr(self, "_update_timer", None)
+        if timer is not None:
+            timer.stop()  # a locked session's window must not keep checking
         if self._bridge is not None:
             self._bridge.stop()
         self._tester.stop()

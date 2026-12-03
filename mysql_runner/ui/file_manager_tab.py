@@ -3940,6 +3940,22 @@ class FileManagerTab(QWidget):
                 self._begin_deploy(self._deploy_waiting.pop(key))
                 return
 
+    def busy(self) -> str:
+        """What quitting the app now would cut off here, or "".
+
+        Asked before Sitekeeper closes itself to install an update. A commit
+        deploy matters most: quitting mid-deploy leaves its lock on the
+        server, and a colleague's next deploy waits ten minutes for it.
+        """
+        if self._deploys:
+            return "a commit deploy"
+        # isHidden, not isVisible: a tab that is not the one on screen has a
+        # hidden ancestor, so isVisible says False for its progress bar even
+        # while its queue runs - and the update would cut that transfer off.
+        if not self._progress.isHidden():
+            return "a file transfer"
+        return ""
+
     def _abandon_deploys(self) -> None:
         """The connection went: everything in flight runs again on reconnect."""
         pending = list(self._deploys.values()) + list(self._deploy_waiting.values())

@@ -461,7 +461,7 @@ installer once ended up wrapping a 1.1.0 exe.
 ```powershell
 .\build_release.ps1                  # -> dist_onefile_upx\Sitekeeper.exe + release\*.zip
 powershell -ExecutionPolicy Bypass -File installer\build.ps1
-                                     # -> installer\Sitekeeper-1.15.0-Setup.exe
+                                     # -> installer\Sitekeeper-1.16.0-Setup.exe
 ```
 
 It builds from the virtual environment at `%USERPROFILE%\.venvs\mysqlrunner`, which needs
@@ -470,6 +470,28 @@ It builds from the virtual environment at `%USERPROFILE%\.venvs\mysqlrunner`, wh
 missing driver. `pip install -r requirements.txt` into that venv is the check worth
 doing before a release. UPX (`winget install UPX.UPX`) and NSIS are both needed; the
 installer script also looks for the NSIS that ships with Tauri.
+
+### Updates
+
+Installed copies check `https://sitekeeper.em-production.eu/latest.json` at start and
+about once a day, and offer a newer version from a button in the status bar. The
+manifest names the installer, its size and its SHA-256, and is signed with an Ed25519
+release key; the app holds the public half (`mysql_runner/updater.py`) and ignores any
+manifest that does not verify, any installer that is not on that site over https, and
+any version that is not newer than the one running. Updating downloads the installer to
+the local temp folder, checks it, runs it elevated with `/S /RELAUNCH /WAITPID=<pid>`,
+and quits; the installer waits for that exit, installs and starts the app again.
+
+`installer\build.ps1` writes `release\latest.json` and `release\latest.json.sig` after
+every build (`make_update_manifest.py sign`), with the CHANGELOG headlines as the notes.
+The private key is created once with `make_update_manifest.py keygen` and lives in
+`%USERPROFILE%\.sitekeeper-release\` - never in the repository. **Back it up**: installed
+copies trust only that key, and losing it means every user reinstalling by hand.
+
+To publish a release, upload in this order: the installer to `download/`, then the
+pages, then `latest.json` and `latest.json.sig` from `release\` - last, so no copy is
+told about an installer that is not there yet, and exactly as written, since the
+signature covers the bytes.
 
 ---
 
