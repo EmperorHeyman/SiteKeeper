@@ -255,6 +255,19 @@ class Gate:
 
 
 @dataclass
+class Status:
+    """What the server says right now, read without touching anything."""
+
+    marker: DeployMarker | None = None
+    #: A deploy lock is there (anyone's - this read never takes one).
+    locked: bool = False
+    #: Who holds it; ``LockInfo()`` when the lock is there but unsigned.
+    holder: LockInfo | None = None
+    #: Why the folder could not be read.
+    error: str = ""
+
+
+@dataclass
 class Closed:
     """What closing a deploy did on the server."""
 
@@ -387,11 +400,67 @@ def release_lock(fs: RemoteFS, root: str) -> bool:
     return True
 
 
+def peek_lock(fs: RemoteFS, root: str) -> LockInfo | None:
+    """Who holds the lock, without taking or changing it. None: no lock there.
+
+    A lock folder whose owner file is missing or unreadable is still a lock;
+    it comes back as an empty ``LockInfo`` (which counts as stale).
+    """
+    try:
+        fs.listdir(lock_path(root))
+    except TransferError:
+        return None
+    try:
+        text = read_small(fs, owner_path(root))
+    except TransferError:
+        text = None
+    return LockInfo.from_text(text) if text else LockInfo()
+
+
+def read_status(fs: RemoteFS, root: str) -> Status:
+    """The marker and the lock, for showing - never raises, never writes.
+
+    Unlike :func:`open_gate` this creates nothing (not even the folder) and
+    takes no lock, so asking is always safe, however often. A marker that is
+    there but cannot be read is an error, never "no marker": the caller would
+    otherwise offer a first-time deploy over a server that has a record.
+    """
+    status = Status()
+    try:
+        status.marker = read_marker(fs, root)
+    except (TransferError, OSError) as exc:
+        status.error = str(exc) or exc.__class__.__name__
+        return status
+    try:
+        holder = peek_lock(fs, root)
+    except (TransferError, OSError):
+        holder = None
+    if holder is not None:
+        status.locked, status.holder = True, holder
+    return status
+
+
 # ----- one deploy, start and end -----------------------------------------------
+def _same_lock(left: LockInfo, right: LockInfo) -> bool:
+    return (left.by, left.at, left.session) == (right.by, right.at, right.session)
+
+
 def open_gate(
-    fs: RemoteFS, root: str, info: LockInfo, *, break_lock: bool = False
+    fs: RemoteFS,
+    root: str,
+    info: LockInfo,
+    *,
+    break_lock: bool = False,
+    break_expect: LockInfo | None = None,
 ) -> Gate:
-    """Read the marker and take the lock. Never raises: errors go in the Gate."""
+    """Read the marker and take the lock. Never raises: errors go in the Gate.
+
+    ``break_lock`` removes whatever lock is there first. Given
+    ``break_expect`` - the holder somebody looked at when they decided to
+    break it - it only does so if that is still the lock on the server: one
+    read an hour ago must not break the lock a colleague took since. Then
+    the lock is simply not taken, and the gate names whoever holds it now.
+    """
     gate = Gate()
     try:
         fs.makedirs(root)  # a first deploy into a folder that is not there yet
@@ -404,7 +473,9 @@ def open_gate(
         return gate
     try:
         if break_lock:
-            release_lock(fs, root)
+            current = peek_lock(fs, root) if break_expect is not None else None
+            if break_expect is None or current is None or _same_lock(current, break_expect):
+                release_lock(fs, root)
         gate.locked, gate.holder = take_lock(fs, root, info)
     except (TransferError, OSError) as exc:
         gate.locked = False
@@ -470,13 +541,25 @@ def relation(repo: str, marker: DeployMarker | None, new: str) -> str:
 
 
 def decide(
-    how: str, *, marker: DeployMarker | None, old: str, force: bool = False
+    how: str,
+    *,
+    marker: DeployMarker | None,
+    old: str,
+    force: bool = False,
+    compare_first: bool = True,
 ) -> tuple[str, str]:
     """(action, base) for a deploy: what to do, and which commit to diff from.
 
     ``old`` is the HEAD this copy saw before the commit - the only base there
-    was before markers, and still the base for a first or ungated deploy.
-    A deploy with no base to diff from falls back to a full comparison.
+    was before markers, and still the base for an ungated deploy. A first
+    deploy (no marker) has no idea what the server holds, so "my previous HEAD
+    to this one" would silently skip whatever an earlier failed deploy never
+    sent: it compares the whole folder instead. A deploy with no base to diff
+    from does the same.
+
+    ``compare_first=False`` is for a one-off push of one commit into a folder
+    nothing is armed to keep in sync: the user asked for that commit, not for
+    the folder to be made to match, so it stays a diff from ``old``.
     """
     if how == gitwatch.SAME:
         return SKIP, ""
@@ -490,7 +573,9 @@ def decide(
         # The live commit is not in this repository, so there is nothing to
         # diff from: forced, the folder is compared with the server instead.
         return (FULL, "") if force else (BLOCK, "")
-    # FIRST, UNGATED, NO_GIT: as before markers.
+    if how == FIRST and compare_first:
+        return FULL, ""
+    # UNGATED, NO_GIT: as before markers.
     return (DEPLOY, old) if old else (FULL, "")
 
 

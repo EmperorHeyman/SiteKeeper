@@ -218,6 +218,9 @@ class TransferWorker(QObject):
     closed = pyqtSignal()
     #: A commit deploy's gate: (token, deploymarker.Gate).
     deploy_gate_ready = pyqtSignal(str, object)
+    #: What a server folder says about itself, read for the Deploy status
+    #: window: (token, deploymarker.Status). Takes no lock, writes nothing.
+    deploy_status_ready = pyqtSignal(str, object)
     #: Every file of a commit deploy's batch has finished: (token, summary).
     #: The summary is a dict: done, failed (messages), kept (names the
     #: overwrite setting left alone), cancelled, unsent (names that never
@@ -1471,6 +1474,12 @@ class TransferWorker(QObject):
                 self.tool_failed.emit(kind, str(exc))
             except OSError as exc:
                 self.tool_failed.emit(kind, str(exc))
+            except Exception as exc:  # noqa: BLE001
+                # Whatever else a job dies of must still answer. A commit
+                # deploy waits on its comparison with the server's lock held:
+                # a scan that just stopped talking left that lock behind and
+                # queued every later deploy to the folder behind it.
+                self.tool_failed.emit(kind, str(exc) or exc.__class__.__name__)
             else:
                 self.tool_result.emit(kind, payload)
             finally:
@@ -1564,6 +1573,19 @@ class TransferWorker(QObject):
         the tab has to know which of several synced folders came back.
         """
         ignore = rules if isinstance(rules, IgnoreRules) else IgnoreRules.empty()
+        if self._tool_busy:
+            # Refused - but said under this rule's name, not as a failure of
+            # "the" scan: with two folders asking at once the tab could not
+            # tell whose request it was, and failed them both.
+            self.tool_result.emit(
+                "sync_scan",
+                {
+                    "rule_id": rule_id,
+                    "error": f"Still busy with the previous {self._tool_busy} job.",
+                    "busy": True,
+                },
+            )
+            return
 
         def job(fs: RemoteFS):
             from mysql_runner.transfer.hashing import (
@@ -1572,16 +1594,22 @@ class TransferWorker(QObject):
                 snapshot_remote,
             )
 
-            ticker = self._tool_ticker("sync_scan", "Reading local files")
-            local = snapshot_local(
-                local_dir, rules=ignore, with_hashes=with_hashes,
-                on_progress=ticker, recursive=recursive,
-            )
-            remote_ticker = self._tool_ticker("sync_scan", "Reading the server")
-            remote = snapshot_remote(
-                fs, remote_dir, rules=ignore, with_hashes=with_hashes,
-                on_progress=remote_ticker, recursive=recursive,
-            )
+            try:
+                ticker = self._tool_ticker("sync_scan", "Reading local files")
+                local = snapshot_local(
+                    local_dir, rules=ignore, with_hashes=with_hashes,
+                    on_progress=ticker, recursive=recursive,
+                )
+                remote_ticker = self._tool_ticker("sync_scan", "Reading the server")
+                remote = snapshot_remote(
+                    fs, remote_dir, rules=ignore, with_hashes=with_hashes,
+                    on_progress=remote_ticker, recursive=recursive,
+                )
+            except ToolCancelled:
+                return {"rule_id": rule_id, "error": "Cancelled."}
+            except (Unsupported, TransferError, OSError) as exc:
+                # Under the rule's name, so only that folder's sync is failed.
+                return {"rule_id": rule_id, "error": str(exc) or exc.__class__.__name__}
             return {
                 "rule_id": rule_id,
                 "local_dir": local_dir,
@@ -1644,9 +1672,15 @@ class TransferWorker(QObject):
             )
             return
 
+        expect = values.get("break_expect")
+        if not isinstance(expect, deploymarker.LockInfo):
+            expect = None
+
         def job(remote: RemoteFS) -> str:
             gate = deploymarker.open_gate(
-                remote, root, info, break_lock=bool(values.get("break_lock"))
+                remote, root, info,
+                break_lock=bool(values.get("break_lock")),
+                break_expect=expect,
             )
             self.deploy_gate_ready.emit(token, gate)
             return ""
@@ -1656,6 +1690,36 @@ class TransferWorker(QObject):
             job,
             on_error=lambda message: self.deploy_gate_ready.emit(
                 token, deploymarker.Gate(error=message)
+            ),
+        )
+
+    @pyqtSlot(str, object)
+    def deploy_status(self, token: str, request: object) -> None:
+        """Read a folder's marker and lock, for showing. Never takes the lock.
+
+        ``request`` is a dict: root. Asked for every folder each time the
+        Deploy status window refreshes, so it must be safe to ask at any
+        moment, even mid-deploy: it only reads (deploymarker.read_status).
+        Always answers, as the gate does - a window waiting on it has no
+        other way to learn the connection failed.
+        """
+        values = request if isinstance(request, dict) else {}
+        root = str(values.get("root", ""))
+        if self._spec is None or not root:
+            self.deploy_status_ready.emit(
+                token, deploymarker.Status(error=NOT_CONNECTED if root else "No folder.")
+            )
+            return
+
+        def job(remote: RemoteFS) -> str:
+            self.deploy_status_ready.emit(token, deploymarker.read_status(remote, root))
+            return ""
+
+        self._run_ops(
+            "deploy-status",
+            job,
+            on_error=lambda message: self.deploy_status_ready.emit(
+                token, deploymarker.Status(error=message)
             ),
         )
 

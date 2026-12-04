@@ -4,6 +4,24 @@ All notable changes to Sitekeeper are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/) and
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Deploy status.** *Sync ▾ ▸ Deploy status…* lists every folder set to
+  deploy on commit, what commit its server is at, and which commits it has
+  not got yet, with a **Deploy** button next to each that sends them the
+  way a commit would (same lock, same rollback guard). The Sync button
+  shows how many folders have something to deploy. A server left with a
+  deploy lock by a deploy that did not finish offers **Break the lock and
+  deploy** when the lock is old or was taken from this computer (it asks
+  first unless the lock is old, and only breaks the lock it was shown). A folder
+  the server has no record of is deployed by comparing the whole folder
+  with the server, under the deploy lock, and the commit is recorded once
+  everything has arrived - unless the folder has uncommitted changes, which
+  are uploaded but not recorded, and the log says why. The same now goes
+  for the first commit deploy into a folder with no record: it compares the
+  whole folder once, instead of sending only that commit's files.
+
 ## [1.16.1] - 2026-12-05
 
 ### Fixed
