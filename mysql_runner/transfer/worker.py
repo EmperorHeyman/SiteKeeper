@@ -1134,10 +1134,13 @@ class TransferWorker(QObject):
         wanted: list[str] = []
         seen: set[str] = set()
         for target, sources in groups:
-            batch, directories, missed = expand_local(
+            # Not ``batch``: that is this method's parameter, the deploy token
+            # _start_queue registers the files under. Reusing the name here
+            # handed it a list of items instead, and every upload crashed.
+            expanded, directories, missed = expand_local(
                 fs, sources, target, rules=rules
             )
-            jobs.extend(batch)
+            jobs.extend(expanded)
             skipped.extend(missed)
             # A sync can aim files at a directory that does not exist yet -
             # a commit that adds a folder. The directory on show obviously
