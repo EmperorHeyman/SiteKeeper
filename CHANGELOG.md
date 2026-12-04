@@ -15,12 +15,34 @@ All notable changes to Sitekeeper are documented here. This project follows
   say how to let it through. On a Mac the vault always has a master
   password, there is no SQL Server console or WinSCP import, and the app
   does not update itself.
+- **Deploy status.** *Sync ▾ ▸ Deploy status…* lists every folder set to
+  deploy on commit, what commit its server is at, and which commits it has
+  not got yet, with a **Deploy** button next to each that sends them the
+  way a commit would (same lock, same rollback guard). The Sync button
+  shows how many folders have something to deploy. A server left with a
+  deploy lock by a deploy that did not finish offers **Break the lock and
+  deploy** when the lock is old or was taken from this computer (it asks
+  first unless the lock is old, and only breaks the lock it was shown). A folder
+  the server has no record of is deployed by comparing the whole folder
+  with the server, under the deploy lock, and the commit is recorded once
+  everything has arrived - unless the folder has uncommitted changes, which
+  are uploaded but not recorded, and the log says why. The same now goes
+  for the first commit deploy into a folder with no record: it compares the
+  whole folder once, instead of sending only that commit's files.
 
 ### Changed
 - **The update check stays off where there is nothing to install.** The
   update manifest names a Windows installer, so on other systems the
   automatic check, *Tools ▸ Check for updates…* and the Updates settings
   are not there at all.
+
+### Fixed
+- **Uploads crashed Sitekeeper.** Since 1.15.0 every upload that went
+  through the queue's group path - a commit deploy, on-save sync, *Sync
+  now*, Compare's replace, a folder push - raised an error inside the
+  app, which closed it. A commit deploy also left its lock on the server.
+  A folder whose commits were meant to deploy during that time is behind:
+  open *Deploy status…* and deploy it.
 
 ## [1.16.0] - 2026-12-03
 

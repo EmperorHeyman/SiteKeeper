@@ -102,13 +102,23 @@ class Commit:
 
 
 def commit_log(
-    repo: str, *, limit: int = DEFAULT_LIMIT, path: str = "", skip: int = 0
+    repo: str,
+    *,
+    limit: int = DEFAULT_LIMIT,
+    path: str = "",
+    skip: int = 0,
+    rev: str = "",
 ) -> list[Commit] | None:
     """The most recent commits, newest first. None when git cannot answer.
 
     ``path`` limits the log to commits touching one file or folder, which is
-    how "when did this page last change?" is asked.
+    how "when did this page last change?" is asked. ``rev`` limits it to a
+    range such as ``"abc1234..HEAD"`` ("what came after the commit the server
+    is at"); a revision git does not know gives None, not an empty list.
     """
+    if rev.startswith("-"):
+        # Revisions can come from a file on a server; never let one be a flag.
+        return None
     fields = ("%H", "%an", "%at", "%s", "%D")
     args = [
         "log",
@@ -116,6 +126,8 @@ def commit_log(
         f"--skip={max(0, int(skip))}",
         f"--pretty=format:{_FIELD.join(fields)}{_RECORD}",
     ]
+    if rev:
+        args.append(rev)
     if path:
         args += ["--", path]
     out = _run(repo, args, timeout=60.0)
@@ -143,6 +155,24 @@ def commit_log(
             )
         )
     return commits
+
+
+def working_tree_changes(repo: str, folder: str) -> list[str] | None:
+    """Uncommitted changes under ``folder``, as ``git status --porcelain`` lines.
+
+    ``[]`` means the folder is exactly what HEAD has (untracked files count as
+    changes: a comparison would upload them). None when git cannot answer, which
+    callers must treat as "not known to be clean".
+    """
+    out = _run(
+        repo,
+        ["-c", "core.quotepath=false", "status", "--porcelain",
+         "--untracked-files=normal", "--", folder],
+    )
+    if out is None:
+        return None
+    text = out.decode("utf-8", errors="replace")
+    return [line for line in text.splitlines() if line.strip()]
 
 
 def commit_subject(repo: str, sha: str) -> str:
