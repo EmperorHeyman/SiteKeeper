@@ -95,6 +95,10 @@ def on_scan(local, remote, hashes, ignores, rule_id, recursive):
             repo.write("site/a.php", "edited mid-deploy")
         if mode == "commit":    # and somebody commits meanwhile
             repo.commit({"site/b.php": "committed mid-deploy"}, "mid")
+        if mode == "steal":     # a colleague breaks the lock and takes it meanwhile
+            fs.files["/site/.sitekeeper-lock/owner.txt"] = dm.LockInfo(
+                by="colleague @ pc", at=dm.now_iso(), session="s-colleague",
+            ).to_text().encode()
         tab._on_sync_scan({"rule_id": rule_id, "report": Report(scan_mode["files"], cut=(mode == "cut"))})
     QTimer.singleShot(0, deliver)
 tab._sync_scan_requested.disconnect()
@@ -138,7 +142,15 @@ try:
           pump(lambda: tab._status_results.get(rule.id) is not None
                and tab._status_results[rule.id].state == ds.LOCKED)
           and tab._status_results[rule.id].breakable and tab._status_results[rule.id].stale)
+    asked = []
+    def answer(value):
+        def question(*a, **k):
+            asked.append(a[1] if len(a) > 1 else "")
+            return value
+        QMessageBox.question = staticmethod(question)
+    answer(QMessageBox.StandardButton.Yes)
     check("C: break the lock and deploy", run_deploy(break_lock=True))
+    check("C: even a stale lock is broken only after asking", len(asked) == 1, str(asked))
     check("C: marker at HEAD after breaking", marker() is not None and marker().commit == repo.head())
     check("C: lock released", not lock())
 
@@ -155,12 +167,7 @@ try:
           pump(lambda: tab._status_results.get(rule.id) is not None
                and tab._status_results[rule.id].state == ds.LOCKED)
           and tab._status_results[rule.id].breakable and not tab._status_results[rule.id].stale)
-    asked = []
-    def answer(value):
-        def question(*a, **k):
-            asked.append(a[1] if len(a) > 1 else "")
-            return value
-        QMessageBox.question = staticmethod(question)
+    asked.clear()
     answer(QMessageBox.StandardButton.No)
     tab._deploy_from_status(rule.id, True)
     app.processEvents()
@@ -192,6 +199,17 @@ try:
     check("I: deploy ended", run_deploy())
     check("I: NO marker after a cut-short comparison", marker() is None)
     check("I: lock released", not lock())
+    scan_mode["mode"] = "ok"
+
+    # K. the lock is broken and taken by a colleague mid-deploy: the files that
+    #    were on their way still land, but nothing is marked, and the
+    #    colleague's lock is not released out from under them
+    reset(); scan_mode["mode"] = "steal"
+    check("K: deploy ended", run_deploy())
+    check("K: NO marker once the lock was lost", marker() is None)
+    check("K: the colleague's lock is left alone",
+          lock() and b"colleague" in fs.files.get("/site/.sitekeeper-lock/owner.txt", b""))
+    fs.files.pop("/site/.sitekeeper-lock/owner.txt", None)
     scan_mode["mode"] = "ok"
 
     # D. marker behind HEAD: only the commit's files go up (the diff path), not a comparison

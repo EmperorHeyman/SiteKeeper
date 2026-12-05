@@ -154,3 +154,90 @@ def test_break_lock_when_the_lock_is_already_gone_just_takes_it():
     seen = dm.my_lock(A, session="s-old")
     gate = dm.open_gate(fs, "/site", dm.my_lock(B, session="s-new"), break_lock=True, break_expect=seen)
     assert gate.locked
+
+
+# ----- a long deploy keeps its lock alive ------------------------------------------------------
+def test_a_stamped_lock_is_not_stale_however_long_ago_it_started():
+    long_ago = "2020-01-01T00:00:00Z"
+    assert dm.LockInfo(by="x", at=long_ago, session="s").stale()
+    assert not dm.LockInfo(by="x", at=long_ago, session="s", seen=dm.now_iso()).stale()
+
+
+def test_the_stamp_survives_the_owner_file():
+    info = dm.LockInfo(by="x", at="2020-01-01T00:00:00Z", session="s", commit=A, seen=dm.now_iso())
+    assert dm.LockInfo.from_text(info.to_text()) == info
+    # A lock without one reads as before - and so does an older app's.
+    plain = dm.LockInfo(by="x", at="2020-01-01T00:00:00Z", session="s", commit=A)
+    assert "seen:" not in plain.to_text()
+    assert dm.LockInfo.from_text(plain.to_text()) == plain
+
+
+def test_refresh_stamps_a_lock_that_is_still_ours():
+    fs = MemFS()
+    dm.open_gate(fs, "/site", dm.my_lock(A, session="s-one"))
+    assert dm.refresh_lock(fs, "/site", "s-one") == (True, None)
+    holder = dm.peek_lock(fs, "/site")
+    assert holder.session == "s-one" and holder.seen and holder.commit == A
+
+
+def test_refresh_reports_a_lock_somebody_else_took():
+    fs = MemFS()
+    dm.open_gate(fs, "/site", dm.LockInfo(by="colleague @ pc", at=dm.now_iso(), session="s-other"))
+    ours, holder = dm.refresh_lock(fs, "/site", "s-one")
+    assert ours is False and holder.by == "colleague @ pc"
+    assert "seen:" not in fs.files["/site/.sitekeeper-lock/owner.txt"].decode()  # untouched
+
+
+def test_refresh_reports_a_lock_that_is_gone():
+    assert dm.refresh_lock(MemFS(), "/site", "s-one") == (False, None)
+
+
+def test_a_stamp_since_the_lock_was_seen_keeps_it_from_being_broken():
+    fs = MemFS()
+    dm.open_gate(fs, "/site", dm.my_lock(A, session="s-old"))
+    seen = dm.peek_lock(fs, "/site")
+    dm.refresh_lock(fs, "/site", "s-old")  # it was alive after all
+    gate = dm.open_gate(fs, "/site", dm.my_lock(B, session="s-new"), break_lock=True, break_expect=seen)
+    assert not gate.locked and gate.holder.session == "s-old"
+
+
+# ----- finishing after the lock was lost -------------------------------------------------------
+def test_close_with_the_lock_taken_over_touches_nothing():
+    fs = MemFS()
+    fs.files["/site/old.php"] = b"x"
+    dm.open_gate(fs, "/site", dm.my_lock(A, session="s-one"))
+    # Broken, and taken by a colleague, while the upload ran.
+    dm.release_lock(fs, "/site")
+    dm.open_gate(fs, "/site", dm.LockInfo(by="colleague @ pc", at=dm.now_iso(), session="s-other"))
+    closed = dm.close_gate(
+        fs, "/site", marker=marker(), removals=["/site/old.php"], release=True, owner="s-one",
+    )
+    assert closed.lost and "broken" in closed.error and "colleague" in closed.error
+    assert not closed.marker_written and not closed.released
+    assert "/site/old.php" in fs.files                      # no removal
+    assert dm.read_marker(fs, "/site") is None              # no marker
+    assert dm.peek_lock(fs, "/site").session == "s-other"   # their lock stays
+
+
+def test_close_with_the_lock_simply_gone_does_not_mark():
+    fs = MemFS()
+    dm.open_gate(fs, "/site", dm.my_lock(A, session="s-one"))
+    dm.release_lock(fs, "/site")
+    closed = dm.close_gate(fs, "/site", marker=marker(), release=True, owner="s-one")
+    assert closed.lost and not closed.marker_written
+    assert dm.read_marker(fs, "/site") is None
+
+
+def test_close_with_its_own_lock_finishes_as_always():
+    fs = MemFS()
+    dm.open_gate(fs, "/site", dm.my_lock(A, session="s-one"))
+    closed = dm.close_gate(fs, "/site", marker=marker(), release=True, owner="s-one")
+    assert not closed.lost and closed.marker_written and closed.released
+
+
+def test_close_with_an_unsigned_lock_takes_it_for_its_own():
+    # take_lock carries on when the owner file cannot be written.
+    fs = MemFS()
+    fs.dirs.add("/site/.sitekeeper-lock")
+    closed = dm.close_gate(fs, "/site", marker=marker(), release=True, owner="s-one")
+    assert not closed.lost and closed.marker_written and closed.released

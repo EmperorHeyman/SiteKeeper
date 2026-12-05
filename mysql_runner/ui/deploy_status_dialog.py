@@ -180,11 +180,14 @@ class DeployStatusDialog(QDialog):
                 "Deploy (compare the whole folder)", "", True, colours.amber,
             )
         if status.state == ds.BEHIND:
-            count = len(status.commits)
+            count = _commits(len(status.commits))
+            if status.more:
+                # The list stops at its limit; the count must not pretend to.
+                count = f"Over {len(status.commits)} commits"
             at = marker.describe() if marker is not None else "an unknown commit"
             return (
-                f"Server is at {at}. {_commits(count)} not deployed:",
-                f"Deploy {_commits(count)}", "", True, colours.amber,
+                f"Server is at {at}. {count} not deployed:",
+                f"Deploy {count[0].lower() + count[1:]}", "", True, colours.amber,
             )
         if status.state == ds.UP_TO_DATE:
             said = f"Up to date - {marker.describe()}" if marker is not None else "Up to date"

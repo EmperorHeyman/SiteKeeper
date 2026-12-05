@@ -114,11 +114,15 @@ def test_refresh_with_no_on_commit_folder_clears_the_count_and_the_window():
     stub._deploy_status_requested.emit.assert_not_called()
 
 
-def test_refresh_does_nothing_when_not_connected(tmp_path):
-    stub = refresh_stub([rule(str(tmp_path))], _connected=False)
+def test_refresh_asks_nothing_when_not_connected(tmp_path):
+    stub = refresh_stub([rule(str(tmp_path))], _connected=False, _behind=2)
     stub._refresh_deploy_status()
     stub._deploy_status_requested.emit.assert_not_called()
-    assert stub._status_gen == 0
+    # A new generation, so answers to a refresh asked while still connected
+    # are dropped, and no folder counts as behind while nobody can tell.
+    assert stub._status_gen == 1
+    assert stub._behind == 0
+    stub._apply_sync_marks.assert_called()
 
 
 def test_refresh_puts_the_open_window_into_loading(tmp_path):
@@ -287,8 +291,12 @@ def test_deploy_from_status_begins_a_deploy_for_head(repo):
     assert deploy.branch == "main" and deploy.repo == repo.path
 
 
-def test_deploy_from_status_passes_break_lock_through(repo):
+def test_deploy_from_status_passes_break_lock_through(repo, monkeypatch):
     repo.commit({"site/a.php": "1"}, "first")
+    monkeypatch.setattr(
+        fmt.QMessageBox, "question",
+        MagicMock(return_value=fmt.QMessageBox.StandardButton.Yes),
+    )
     stub = deploy_stub(repo)
     stub._deploy_from_status("r1", True)
     assert stub._begin_deploy.call_args[0][0].break_lock is True
@@ -465,21 +473,30 @@ def break_stub(repo, *, stale, results=True):
     return stub
 
 
-def test_break_lock_passes_the_holder_that_was_seen(repo):
+def test_break_lock_passes_the_holder_that_was_seen(repo, monkeypatch):
     repo.commit({"site/a.php": "1"}, "first")
+    monkeypatch.setattr(
+        fmt.QMessageBox, "question",
+        MagicMock(return_value=fmt.QMessageBox.StandardButton.Yes),
+    )
     stub = break_stub(repo, stale=True)
     stub._deploy_from_status("r1", True)
     assert stub._begin_deploy.call_args[0][0].break_expect is HOLDER
 
 
-def test_breaking_a_stale_lock_does_not_ask(repo, monkeypatch):
+@pytest.mark.parametrize("answer,begins", [("Yes", True), ("No", False)])
+def test_breaking_a_stale_lock_asks_too(repo, monkeypatch, answer, begins):
+    # Quiet for ten minutes most likely means crashed - but a deploy on a
+    # stalled connection is quiet as well, so the question is always asked.
     repo.commit({"site/a.php": "1"}, "first")
-    ask = MagicMock()
+    button = getattr(fmt.QMessageBox.StandardButton, answer)
+    ask = MagicMock(return_value=button)
     monkeypatch.setattr(fmt.QMessageBox, "question", ask)
     stub = break_stub(repo, stale=True)
     stub._deploy_from_status("r1", True)
-    ask.assert_not_called()
-    stub._begin_deploy.assert_called_once()
+    ask.assert_called_once()
+    assert "has not shown any sign of life" in ask.call_args[0][2]
+    assert stub._begin_deploy.called is begins
 
 
 @pytest.mark.parametrize("answer,begins", [("Yes", True), ("No", False)])

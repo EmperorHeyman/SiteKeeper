@@ -203,3 +203,30 @@ def test_a_locked_status_carries_the_holder_and_whether_it_is_stale(repo):
     assert fresh.holder is not None and fresh.holder.by == "other @ pc" and not fresh.stale
     old = compute(repo, locked(age=dm.STALE_AFTER + 60))
     assert old.stale and old.holder is not None
+
+
+def test_a_list_cut_at_its_limit_says_there_are_more(repo, monkeypatch):
+    monkeypatch.setattr(ds, "LIST_LIMIT", 3)
+    c0 = repo.commit({"site/a.txt": "0"}, "base")
+    for i in range(1, 5):
+        repo.commit({"site/a.txt": str(i)}, f"change {i}")
+    status = compute(repo, dm.Status(marker=marker(c0)))
+    assert status.state == ds.BEHIND
+    assert len(status.commits) == 3 and status.more
+    assert status.commits[0].subject == "change 4"
+
+
+def test_a_list_within_its_limit_has_no_more(repo, monkeypatch):
+    monkeypatch.setattr(ds, "LIST_LIMIT", 3)
+    c0 = repo.commit({"site/a.txt": "0"}, "base")
+    for i in range(1, 4):
+        repo.commit({"site/a.txt": str(i)}, f"change {i}")
+    status = compute(repo, dm.Status(marker=marker(c0)))
+    assert len(status.commits) == 3 and not status.more
+
+
+def test_a_stamped_lock_is_not_offered_as_stale(repo):
+    repo.commit({"site/a.txt": "1"}, "first")
+    holder = dm.LockInfo(by="colleague @ pc", at="2020-01-01T00:00:00Z", session="s", seen=dm.now_iso())
+    status = compute(repo, dm.Status(locked=True, holder=holder))
+    assert status.state == ds.LOCKED and not status.stale and not status.breakable

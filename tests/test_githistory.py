@@ -55,3 +55,51 @@ def test_working_tree_changes(repo, tmp_path):
     plain = tmp_path / "not-a-repo"
     plain.mkdir()
     assert githistory.working_tree_changes(str(plain), str(plain)) is None
+
+
+# ----- what counts as "not the commit" is what the comparison would send -------------------
+def test_files_the_folders_rules_leave_out_do_not_make_it_dirty(repo):
+    from mysql_runner.transfer.ignore import IgnoreRules
+
+    repo.commit({"site/a.txt": "1"}, "base")
+    repo.write("site/notes.tmp", "scratch")      # untracked, but deploy-ignored
+    repo.write("site/cache/x.bin", "scratch")    # an untracked folder, deploy-ignored
+    rules = IgnoreRules.from_lines(["*.tmp", "cache/"])
+    changes = githistory.folder_changes(repo.path, repo.abs("site"), rules)
+    assert changes is not None and changes.dirty == []
+    assert githistory.working_tree_changes(repo.path, repo.abs("site"), rules) == []
+    repo.write("site/new.txt", "would go up")
+    dirty = githistory.working_tree_changes(repo.path, repo.abs("site"), rules)
+    assert dirty == ["?? new.txt"]                # relative to the folder
+
+
+def test_gitignored_files_the_comparison_would_send_are_listed_apart(repo):
+    from mysql_runner.transfer.ignore import IgnoreRules
+
+    repo.commit({".gitignore": "*.log\nbuild/\n", "site/a.txt": "1"}, "base")
+    repo.write("site/debug.log", "x")
+    repo.write("site/build/app.js", "x")
+    repo.write("site/skip.log.tmp", "x")
+    changes = githistory.folder_changes(
+        repo.path, repo.abs("site"), IgnoreRules.from_lines(["*.tmp"])
+    )
+    assert sorted(changes.ignored) == ["build/", "debug.log"]
+    assert changes.dirty == []                    # ignored by git is not "uncommitted"
+    # The folder's own rules leaving them out takes them off the list.
+    quiet = githistory.folder_changes(
+        repo.path, repo.abs("site"), IgnoreRules.from_lines(["*.log", "build/", "*.tmp"])
+    )
+    assert quiet.ignored == [] and quiet.dirty == []
+
+
+def test_a_staged_rename_is_one_change_and_names_the_new_path(repo):
+    repo.commit({"site/old name.txt": "1"}, "base")
+    repo.git("mv", "site/old name.txt", "site/new name.txt")
+    dirty = githistory.working_tree_changes(repo.path, repo.abs("site"))
+    assert dirty == ["R  new name.txt"]
+
+
+def test_the_whole_repository_as_the_folder(repo):
+    repo.commit({"a.txt": "1"}, "base")
+    repo.write("b.txt", "new")
+    assert githistory.working_tree_changes(repo.path, repo.path) == ["?? b.txt"]

@@ -91,7 +91,14 @@ class FakePool:
 
 def tab_stub(**attrs) -> MagicMock:
     """A MagicMock standing in for ``self`` of a Qt widget method."""
+    from mysql_runner.transfer.ignore import IgnoreRules
+
     stub = MagicMock()
+    # Real values where a MagicMock would quietly change the answer: a mock's
+    # is_ignored() is truthy, so every path would count as ignored.
+    stub._rule_ignores.return_value = IgnoreRules.empty()
+    stub._deploy_rescan = set()
+    stub._ungated_rules = set()
     for name, value in attrs.items():
         setattr(stub, name, value)
     return stub

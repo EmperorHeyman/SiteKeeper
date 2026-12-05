@@ -228,6 +228,8 @@ class TransferWorker(QObject):
     deploy_batch_done = pyqtSignal(str, object)
     #: A commit deploy was closed on the server: (token, deploymarker.Closed).
     deploy_finished = pyqtSignal(str, object)
+    #: A running deploy stamped its lock: (token, {"ours", "holder", "error"}).
+    deploy_lock_refreshed = pyqtSignal(str, object)
 
     def __init__(
         self,
@@ -1750,6 +1752,7 @@ class TransferWorker(QObject):
                 marker=marker,
                 removals=removals,
                 release=bool(values.get("release")),
+                owner=str(values.get("owner") or ""),
                 on_progress=self._ops_ticker("Removing"),
             )
             if closed.removed and self._last_listing:
@@ -1763,6 +1766,34 @@ class TransferWorker(QObject):
             job,
             on_error=lambda message: self.deploy_finished.emit(
                 token, deploymarker.Closed(error=message)
+            ),
+        )
+
+    @pyqtSlot(str, object)
+    def deploy_refresh(self, token: str, request: object) -> None:
+        """Stamp a running deploy's lock, so a long one does not look abandoned.
+
+        ``request`` is a dict: root and session. On the operations connection,
+        which uploads do not use, so it is not stuck behind the batch it is
+        vouching for. Always answers; an error only means "ask again later".
+        """
+        values = request if isinstance(request, dict) else {}
+        root = str(values.get("root", ""))
+        session = str(values.get("session", ""))
+        if self._spec is None or not root or not session:
+            self.deploy_lock_refreshed.emit(token, {"error": NOT_CONNECTED})
+            return
+
+        def job(remote: RemoteFS) -> str:
+            ours, holder = deploymarker.refresh_lock(remote, root, session)
+            self.deploy_lock_refreshed.emit(token, {"ours": ours, "holder": holder})
+            return ""
+
+        self._run_ops(
+            "deploy-refresh",
+            job,
+            on_error=lambda message: self.deploy_lock_refreshed.emit(
+                token, {"error": message}
             ),
         )
 

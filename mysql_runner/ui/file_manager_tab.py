@@ -79,6 +79,7 @@ from mysql_runner.transfer.githistory import (
     Export,
     commit_subject,
     export_files,
+    folder_changes,
     working_tree_changes,
 )
 from mysql_runner.transfer.gitwatch import (
@@ -167,6 +168,9 @@ _BULK_REMOVAL = 25
 #: deploy that holds the server's lock meanwhile.
 _SCAN_RETRIES = 15
 _DEPLOY_SCAN_RETRIES = 60
+#: How often a running deploy stamps its lock: well inside STALE_AFTER, so
+#: even a couple of missed stamps never make a live deploy look abandoned.
+_LOCK_REFRESH_MS = deploymarker.STALE_AFTER * 1000 // 5
 
 #: Editing a remote file bigger than this asks first - the whole file comes
 #: down now and goes back up on every save.
@@ -1386,14 +1390,23 @@ class _Deploy:
     #: Deploy status window): only that lock is broken, not whatever is there
     #: by the time the click is acted on.
     break_expect: deploymarker.LockInfo | None = None
+    #: A heartbeat found the lock taken from this deploy (see
+    #: FileManagerTab._on_deploy_lock_refreshed).
+    lock_lost: bool = False
 
     def again(self, **changes) -> "_Deploy":
-        """The same commit, as a new deploy: a retry, or "Deploy anyway"."""
+        """The same commit, as a new deploy: a retry, or "Deploy anyway".
+
+        Breaking a lock is never carried over: it was decided about the lock
+        somebody saw then, and a "Try again" or a re-run after reconnecting
+        would otherwise break whoever holds the lock by now. Pass
+        ``break_lock`` (with the ``break_expect`` it is about) to break one.
+        """
         base = replace(
             self, token=uuid.uuid4().hex[:12], entry=None, marker=None,
             lock_held=False, how="", uploads=0, removals=[], complete=True,
             outcome=(None, ""), markable=True, unmarked="", compared=False,
-            rechecked=False, break_expect=None,
+            rechecked=False, break_lock=False, break_expect=None, lock_lost=False,
         )
         return replace(base, **changes)
 
@@ -1479,6 +1492,8 @@ class FileManagerTab(QWidget):
     _deploy_gate_requested = pyqtSignal(str, object)
     _deploy_upload_requested = pyqtSignal(str, object, str)
     _deploy_finish_requested = pyqtSignal(str, object)
+    #: A running deploy vouching for its lock: (token, {"root", "session"}).
+    _deploy_refresh_requested = pyqtSignal(str, object)
     #: What git says a deploy should send, worked out off the GUI thread:
     #: (token, {"how", "action", "base", "changes", "subject"}).
     _deploy_plan_ready = pyqtSignal(str, object)
@@ -1566,6 +1581,21 @@ class FileManagerTab(QWidget):
         #: Rule -> the token of the deploy whose full comparison is in flight.
         #: The scan's result belongs to that deploy, not to a plain sync.
         self._deploy_scans: dict[str, str] = {}
+        #: Rules whose deploy is waiting for a scan that was already running
+        #: when it asked - one started before it held the lock, so not its to
+        #: use. Once that scan ends, a fresh one runs for the deploy.
+        self._deploy_rescan: set[str] = set()
+        #: Rules whose server would not create the deploy lock (some FTP
+        #: servers refuse dotfile names). They deploy without a marker, so
+        #: "no record yet" is how they always look - not a reason to nag.
+        self._ungated_rules: set[str] = set()
+        #: While a deploy holds a lock, it stamps the lock now and then: a big
+        #: comparison and upload outlast STALE_AFTER, and a lock that looks
+        #: abandoned invites a colleague to break it mid-deploy.
+        self._deploy_heartbeat = QTimer(self)
+        self._deploy_heartbeat.setInterval(_LOCK_REFRESH_MS)
+        self._deploy_heartbeat.timeout.connect(self._refresh_deploy_locks)
+        self._deploy_heartbeat.start()
         #: The Deploy status window's refresh. Every refresh is a new
         #: generation, and an answer from an older one is dropped, so Refresh
         #: clicked as a commit lands cannot show the older picture last.
@@ -2090,6 +2120,7 @@ class FileManagerTab(QWidget):
             (self._deploy_gate_requested, self._worker.deploy_gate),
             (self._deploy_upload_requested, self._worker.deploy_upload),
             (self._deploy_finish_requested, self._worker.deploy_finish),
+            (self._deploy_refresh_requested, self._worker.deploy_refresh),
             (self._deploy_status_requested, self._worker.deploy_status),
         )
         for signal, slot in outgoing:
@@ -2110,6 +2141,7 @@ class FileManagerTab(QWidget):
             (self._worker.deploy_gate_ready, self._on_deploy_gate),
             (self._worker.deploy_batch_done, self._on_deploy_batch_done),
             (self._worker.deploy_finished, self._on_deploy_finished),
+            (self._worker.deploy_lock_refreshed, self._on_deploy_lock_refreshed),
             (self._worker.deploy_status_ready, self._on_deploy_status_read),
             (self._worker.queue_item, self._queue_panel.update_item),
             (self._worker.queue_item, self._on_activity_item),
@@ -3650,6 +3682,7 @@ class FileManagerTab(QWidget):
             # cannot work here at all, so it deploys as before they existed
             # and writes none.
             deploy.how = deploymarker.UNGATED
+            self._ungated_rules.add(rule.id)
             self._activity().add_notes(
                 deploy.entry,
                 [f"This server would not create the deploy lock: {gate.error}"],
@@ -3667,12 +3700,16 @@ class FileManagerTab(QWidget):
             holder = gate.holder or deploymarker.LockInfo()
             if holder.held_by(self._deploy_session) and not deploy.break_lock:
                 # Left by a deploy this session lost track of - a dropped
-                # connection mid-deploy. It is this app's to take back.
+                # connection mid-deploy. It is this app's to take back: that
+                # lock, and only if it is still the one there.
                 self._close_deploy(deploy)
-                self._begin_deploy(deploy.again(break_lock=True, entry=deploy.entry))
+                self._begin_deploy(
+                    deploy.again(break_lock=True, break_expect=holder, entry=deploy.entry)
+                )
                 return
             self._deploy_contended(deploy, rule, holder)
             return
+        self._ungated_rules.discard(rule.id)
         self._plan_deploy(deploy)
 
     def _deploy_contended(
@@ -3700,10 +3737,14 @@ class FileManagerTab(QWidget):
                     " The lock names you and this computer - left by Sitekeeper "
                     "closing mid-deploy, or held by another tab right now."
                 )
+            # Only the lock described above: if it changes hands before the
+            # click, the gate leaves the new one alone and says who has it.
             actions.append(
                 (
                     "Break the lock and deploy",
-                    lambda d=deploy: self._begin_deploy(d.again(break_lock=True)),
+                    lambda d=deploy, h=holder: self._begin_deploy(
+                        d.again(break_lock=True, break_expect=h)
+                    ),
                 )
             )
         else:
@@ -3743,6 +3784,9 @@ class FileManagerTab(QWidget):
         # when it has no record. One commit pushed from the offer strip into a
         # folder nothing is syncing stays that commit.
         compare_first = rule is not None and rule.mode is SyncMode.ON_COMMIT
+        # The comparison's own rules: a file they leave out never goes up, so
+        # it cannot make what is sent differ from the commit.
+        ignores = self._rule_ignores(rule) if rule is not None else None
 
         def measure() -> None:
             # git on a network drive can take a moment, and this is up to
@@ -3764,7 +3808,7 @@ class FileManagerTab(QWidget):
             compares = action == deploymarker.FULL or (
                 action == deploymarker.DEPLOY and changes is None
             )
-            dirty = working_tree_changes(repo, folder) if compares else []
+            state = folder_changes(repo, folder, ignores) if compares else None
             self._deploy_plan_ready.emit(
                 token,
                 {
@@ -3772,7 +3816,9 @@ class FileManagerTab(QWidget):
                     "action": action,
                     "base": base,
                     "changes": changes,
-                    "dirty": dirty,
+                    "dirty": (state.dirty if state is not None else None)
+                    if compares else [],
+                    "gitignored": state.ignored if state is not None else [],
                     "subject": commit_subject(repo, new) or "",
                 },
             )
@@ -3820,6 +3866,20 @@ class FileManagerTab(QWidget):
                     f"there are uncommitted changes in {rule.local}; "
                     "commit or stash them and deploy again"
                 )
+            gitignored = plan.get("gitignored") or []
+            if gitignored:
+                # Not a reason to withhold the marker - no commit will ever
+                # hold these, and later deploys leave them be - but the
+                # comparison sends them, so say which.
+                shown = list(gitignored[:20])
+                if len(gitignored) > len(shown):
+                    shown.append(f"… and {len(gitignored) - len(shown)} more")
+                self._activity().add_notes(
+                    deploy.entry,
+                    shown,
+                    outcome="git ignores these, but this folder's rules do not: "
+                    "the comparison sends them if they differ",
+                )
             self._compare_for_deploy(deploy, rule)
             return
         base = str(plan.get("base") or "")
@@ -3850,19 +3910,23 @@ class FileManagerTab(QWidget):
         tracked batch and the marker is written once it has landed.
         """
         deploy.compared = True
-        earlier = self._deploy_scans.get(rule.id)
         self._deploy_scans[rule.id] = deploy.token
+        if rule.id in self._sync_running:
+            # A comparison of this folder is already running - a plain sync,
+            # or one a deploy that has since gone asked for. It began before
+            # this deploy held the lock, so what it saw of the server may be
+            # out of date: once it ends, a fresh one runs for this deploy.
+            self._deploy_rescan.add(rule.id)
+            self._activity().set_outcome(
+                deploy.entry,
+                "waiting for the comparison already running on this folder…",
+            )
+            return
         self._activity().set_outcome(
             deploy.entry, "comparing the whole folder with the server…"
         )
         if not self._sync_now(rule):
-            # Not started. If a scan for this rule is already running, it is an
-            # earlier deploy's and its report is still coming: leave its entry
-            # so the report is dropped, not taken for a plain sync.
-            if earlier is not None:
-                self._deploy_scans[rule.id] = earlier
-            else:
-                self._deploy_scans.pop(rule.id, None)
+            self._deploy_scans.pop(rule.id, None)
             self._finish_deploy(
                 deploy, "could not start the comparison", kind="failed"
             )
@@ -3917,10 +3981,13 @@ class FileManagerTab(QWidget):
         log = self._activity()
         entry = deploy.entry
         if not uploads and not removals:
-            if deploy.compared:
+            if deploy.compared and deploy.lock_held:
+                # Said once the server has answered (_on_deploy_finished):
+                # the last look at git before marking can still withhold the
+                # marker, and the log must not claim otherwise.
+                outcome = None
+            elif deploy.compared:
                 outcome = "already in step with the server"
-                if not deploy.markable and deploy.unmarked:
-                    outcome += f" - not marked: {deploy.unmarked}"
             else:
                 outcome = "nothing in the commit touches this folder"
             self._finish_deploy(deploy, outcome, kind="info", mark=True)
@@ -3954,15 +4021,23 @@ class FileManagerTab(QWidget):
             shown = removals[:20]
             if len(removals) > len(shown):
                 shown = shown + [f"… and {len(removals) - len(shown)} more"]
+            left = "left alone"
+            if deploy.compared:
+                left = "left alone - kept on the server, and not asked about again"
             log.add_notes(
                 entry,
                 shown,
-                outcome="removal requested" if removing else "left alone",
+                outcome="removal requested" if removing else left,
             )
         deploy.removals = removals if removing else []
-        # Removals the user declined leave the server short of this commit, so
-        # it is not marked: the next commit asks about them again.
-        deploy.complete = removing or not removals
+        # Files git deleted that the user chose to keep leave the server short
+        # of this commit, so it is not marked: the next commit diffs from the
+        # older marker and asks about them again. A comparison is different:
+        # what it would remove is whatever only the server has - uploads,
+        # logs, caches - and keeping those is the usual answer, not a gap.
+        # Holding the marker back for them would re-compare the whole folder
+        # on every commit and ask the same question each time.
+        deploy.complete = removing or not removals or deploy.compared
         if uploads:
             deploy.uploads = len(uploads)
             log.add_files(
@@ -4070,6 +4145,9 @@ class FileManagerTab(QWidget):
                 "removals": removals,
                 "marker": marker,
                 "release": deploy.lock_held,
+                # Lets the server side see a lock broken meanwhile, and then
+                # remove, mark and release nothing (deploymarker.close_gate).
+                "owner": self._deploy_session,
             },
         )
 
@@ -4086,6 +4164,7 @@ class FileManagerTab(QWidget):
         """
         rule = self._rule(deploy.rule_id)
         folder = rule.local if rule is not None else ""
+        ignores = self._rule_ignores(rule) if rule is not None else None
         repo, token = deploy.repo, deploy.token
         self._activity().set_outcome(deploy.entry, "checking nothing changed meanwhile…")
 
@@ -4095,7 +4174,7 @@ class FileManagerTab(QWidget):
                 token,
                 {
                     "head": head_commit(gdir) if gdir else "",
-                    "dirty": working_tree_changes(repo, folder),
+                    "dirty": working_tree_changes(repo, folder, ignores),
                     "outcome": outcome,
                     "kind": kind,
                     "removals": list(removals or []),
@@ -4147,7 +4226,10 @@ class FileManagerTab(QWidget):
         log = self._activity()
         if closed.failures and deploy.entry is not None:
             log.add_notes(deploy.entry, closed.failures[:10], outcome="could not remove")
-        if deploy.lock_held and not closed.released and deploy.entry is not None:
+        if (
+            deploy.lock_held and not closed.released and not closed.lost
+            and deploy.entry is not None
+        ):
             log.add_notes(
                 deploy.entry,
                 ["The deploy lock could not be removed from the server."],
@@ -4155,7 +4237,12 @@ class FileManagerTab(QWidget):
             )
         if outcome is None:
             short = deploy.new[:8]
-            sent = f"all {deploy.uploads} uploaded" if deploy.uploads else "deployed"
+            if deploy.uploads:
+                sent = f"all {deploy.uploads} uploaded"
+            elif deploy.compared and not deploy.removals:
+                sent = "already in step with the server"
+            else:
+                sent = "deployed"
             if closed.marker_written:
                 outcome, kind = f"{sent} - the server is now at {short}", "done"
                 self._set_status(f"{name}: deployed {short} to {deploy.remote}.")
@@ -4220,7 +4307,16 @@ class FileManagerTab(QWidget):
         self._deploys.clear()
         self._deploy_roots.clear()
         self._deploy_waiting.clear()
-        self._deploy_scans.clear()
+        for rule_id in list(self._deploy_scans):
+            # A retry waiting to ask again for this folder's comparison would
+            # come back as a plain, ungated sync of the whole folder: off.
+            self._sync_retries.pop(rule_id, None)
+            self._deploy_rescan.discard(rule_id)
+            if rule_id not in self._sync_running:
+                del self._deploy_scans[rule_id]
+            # Otherwise the scan is still on its way. The entry stays, naming
+            # a deploy that is gone, so its result is dropped rather than
+            # uploaded as a plain sync (see _scan_not_for_deploy).
         for deploy in pending:
             if deploy.entry is not None:
                 self._activity().set_outcome(
@@ -4229,6 +4325,45 @@ class FileManagerTab(QWidget):
                     kind="info",
                 )
             self._deploy_offline[deploy.rule_id] = deploy.again(entry=deploy.entry)
+
+    def _refresh_deploy_locks(self) -> None:
+        """Every deploy holding a lock says it is still running (the heartbeat)."""
+        if not self._connected or self._closing:
+            return
+        for deploy in list(self._deploys.values()):
+            if deploy.lock_held and not deploy.lock_lost and deploy.remote:
+                self._deploy_refresh_requested.emit(
+                    deploy.token,
+                    {"root": deploy.remote, "session": self._deploy_session},
+                )
+
+    def _on_deploy_lock_refreshed(self, token: str, answer: object) -> None:
+        """A heartbeat came back. Only "the lock is not ours any more" matters."""
+        deploy = self._deploys.get(token)
+        values = answer if isinstance(answer, dict) else {}
+        if deploy is None or not deploy.lock_held or deploy.lock_lost:
+            return
+        if values.get("error") or values.get("ours"):
+            return  # all well, or the server could not be asked: next time
+        holder = values.get("holder")
+        who = (
+            f"{holder.describe()} holds it now"
+            if isinstance(holder, deploymarker.LockInfo)
+            else "nobody holds it now"
+        )
+        # Somebody broke this deploy's lock. The upload carries on - stopping
+        # half way helps nobody - but it no longer speaks for the server: no
+        # marker, no removals, and the lock it would release is not its own.
+        # The finish asks the server again and refuses all three there
+        # (deploymarker.close_gate, given the owner); this says why early.
+        deploy.lock_lost = True
+        self._withhold_marker(deploy, "the deploy lock was broken while this ran")
+        if deploy.entry is not None:
+            self._activity().add_notes(
+                deploy.entry,
+                [f"The deploy lock was broken - {who}."],
+                outcome="this deploy no longer holds the folder",
+            )
 
     def _show_deploy_blocked(self, deploy: _Deploy, rule: SyncRule, reason: str) -> None:
         text = f"{rule.name}: commit {deploy.new[:8]} was not deployed. {reason}"
@@ -4346,6 +4481,14 @@ class FileManagerTab(QWidget):
         self._status_sig = self._on_commit_signature(rules)
         window = self._status_window()
         if not self._connected:
+            # A new generation all the same: answers to a refresh asked while
+            # connected must not land on top of this, and nothing can be
+            # known to be behind while the server cannot be asked.
+            self._status_gen += 1
+            self._status_rules = []
+            self._status_results = {}
+            self._behind = 0
+            self._apply_sync_marks()
             if window is not None:
                 window.set_statuses(
                     [
@@ -4428,16 +4571,28 @@ class FileManagerTab(QWidget):
         if any(rid not in self._status_results for rid in self._status_rules):
             return
         ordered = [self._status_results[rid] for rid in self._status_rules]
-        self._behind = sum(1 for status in ordered if status.can_deploy)
+        # A folder this tab is deploying right now shows a lock - its own.
+        # Offering "Break the lock" on it would be offering to cut it off,
+        # and it is not "behind" either: the deploy is the catching up.
+        running = {d.rule_id for d in self._deploys.values()}
+        running |= {d.rule_id for d in self._deploy_waiting.values()}
+        self._behind = sum(
+            1
+            for status in ordered
+            if status.can_deploy
+            and status.rule_id not in running
+            # A server that will not take the lock never gets a marker, so it
+            # always says "no record yet"; that is not news on every commit.
+            and not (
+                status.state == deploystatus.NOT_RECORDED
+                and status.rule_id in self._ungated_rules
+            )
+        )
         self._apply_sync_marks()
         window = self._status_window()
         if window is None:
             return
         window.set_statuses(ordered)
-        # A folder this tab is deploying right now shows a lock - its own.
-        # Offering "Break the lock" on it would be offering to cut it off.
-        running = {d.rule_id for d in self._deploys.values()}
-        running |= {d.rule_id for d in self._deploy_waiting.values()}
         if running:
             window.set_deploying(running)
 
@@ -4479,22 +4634,32 @@ class FileManagerTab(QWidget):
         if break_lock:
             seen = self._status_results.get(rule.id)
             expect = seen.holder if seen is not None else None
-            if seen is None or not seen.stale:
-                # Not old enough to have been left by a crash: it may be a live
-                # deploy - another tab, another Sitekeeper on this computer.
-                answer = QMessageBox.question(
-                    self,
-                    "Break the deploy lock?",
-                    f"{rule.remote} is locked"
-                    + (f" by {seen.reason}" if seen is not None and seen.reason else "")
-                    + ".\n\nIf another Sitekeeper window is deploying to this "
-                    "folder right now, breaking its lock lets two deploys run at "
-                    "once. Break it and deploy?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No,
+            # Always asked. A lock that has gone quiet is most likely left by
+            # a crash, but "most likely" is not "is": a deploy on a
+            # connection that stalled stamps nothing either.
+            if seen is not None and seen.stale:
+                why = (
+                    "That deploy has not shown any sign of life for over "
+                    f"{deploymarker.STALE_AFTER // 60} minutes - the app that "
+                    "started it has probably crashed or lost its connection."
                 )
-                if answer != QMessageBox.StandardButton.Yes:
-                    return
+            else:
+                why = (
+                    "It may be a live deploy - another tab, or another "
+                    "Sitekeeper on this computer."
+                )
+            answer = QMessageBox.question(
+                self,
+                "Break the deploy lock?",
+                f"{rule.remote} is locked"
+                + (f" by {seen.reason}" if seen is not None and seen.reason else "")
+                + f".\n\n{why}\n\nIf it is still running, breaking its lock "
+                "lets two deploys run at once. Break it and deploy?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         ref = head_ref(gdir)
         self._begin_deploy(
             _Deploy(
@@ -4949,6 +5114,8 @@ class FileManagerTab(QWidget):
         if not isinstance(payload, dict):
             return
         rule_id = str(payload.get("rule_id", ""))
+        if self._scan_not_for_deploy(rule_id):
+            return
         if payload.get("error"):
             # The scan could not run, and says for which folder - so only that
             # folder's sync (or deploy) is failed or retried.
@@ -5042,8 +5209,47 @@ class FileManagerTab(QWidget):
         if busy and waiting:
             self._set_status("Sync is waiting for the running job to finish…")
 
+    def _scan_not_for_deploy(self, rule_id: str) -> bool:
+        """A scan of this folder ended that the deploy waiting on it cannot use.
+
+        Two cases, both handled here and both True:
+
+        * A deploy asked while another comparison of the folder was running
+          (_compare_for_deploy): that one is dropped, and the deploy's own
+          comparison starts now.
+        * The deploy that asked is gone - abandoned when the connection
+          dropped, and queued to run again from scratch. Its comparison is
+          dropped, never uploaded as a plain sync, which would put the whole
+          folder up with no lock and no marker check.
+        """
+        token = self._deploy_scans.get(rule_id)
+        if token is None:
+            return False
+        if rule_id in self._deploy_rescan:
+            self._deploy_rescan.discard(rule_id)
+        elif token in self._deploys:
+            return False  # the deploy's own comparison: _on_sync_scan's to use
+        self._sync_running.discard(rule_id)
+        self._sync_retries.pop(rule_id, None)
+        entry = self._activity_events.pop(rule_id, None)
+        if entry is not None:
+            self._activity().set_outcome(
+                entry, "taken over by a commit deploy of this folder", kind="info"
+            )
+        if token not in self._deploys:
+            self._deploy_scans.pop(rule_id, None)
+            return True
+        self._activity().set_outcome(
+            self._deploys[token].entry, "comparing the whole folder with the server…"
+        )
+        if not self._sync_now(self._rule(rule_id)):
+            self._fail_deploy_scan(rule_id, "could not start the comparison")
+        return True
+
     def _on_sync_scan_error(self, rule_id: str, message: str, *, busy: bool) -> None:
         """One folder's scan failed, or was refused because the channel was busy."""
+        if self._scan_not_for_deploy(rule_id):
+            return
         self._sync_running.discard(rule_id)
         attempts = self._sync_retries.get(rule_id, 0)
         # Folder statistics on a big directory can hold the tool channel for
@@ -5077,7 +5283,13 @@ class FileManagerTab(QWidget):
         a retry that cannot even start must end that deploy rather than leave
         it waiting. One that finds a scan already running has nothing to do:
         that scan's result reaches the deploy the same way.
+
+        A retry no longer counted in _sync_retries was called off - the scan
+        ran some other way meanwhile, or the deploy it was for was abandoned -
+        and must not start a scan nobody is waiting for.
         """
+        if rule_id not in self._sync_retries:
+            return
         if self._sync_now(self._rule(rule_id)) or rule_id in self._sync_running:
             return
         self._fail_deploy_scan(rule_id, "could not restart the comparison")

@@ -164,3 +164,11 @@ def test_heading_names_the_folder_and_the_server_path(dialog):
     dialog.set_statuses([status(ds.NOT_RECORDED, head=HEAD)])
     texts = [label.text() for label in dialog.findChildren(QLabel)]
     assert any("Site" in t and "/subdomains/site" in t for t in texts)
+
+
+def test_a_cut_list_does_not_pretend_to_be_the_whole_count(dialog):
+    dialog.set_statuses(
+        [status(ds.BEHIND, marker=marker(), head=HEAD, commits=commits(3), more=True)]
+    )
+    assert "Over 3 commits not deployed" in line(dialog).text()
+    assert button(dialog).text() == "Deploy over 3 commits"

@@ -54,6 +54,8 @@ class RuleStatus:
     #: happens if that is still the lock there.
     holder: LockInfo | None = None
     stale: bool = False
+    #: There are more commits than ``commits`` lists (it stops at LIST_LIMIT).
+    more: bool = False
 
     @property
     def can_deploy(self) -> bool:
@@ -133,8 +135,9 @@ def compute_status(
     if how == gitwatch.SAME:
         return result(UP_TO_DATE, head=head, marker=marker)
     if how == gitwatch.FORWARD:
+        # One past the limit, only to learn whether there are more.
         commits = githistory.commit_log(
-            repo, rev=f"{marker.commit}..{head}", path=local, limit=LIST_LIMIT
+            repo, rev=f"{marker.commit}..{head}", path=local, limit=LIST_LIMIT + 1
         )
         if commits is None:
             return result(
@@ -146,7 +149,10 @@ def compute_status(
                 UP_TO_DATE, head=head, marker=marker,
                 reason="Nothing under this folder has changed since.",
             )
-        return result(BEHIND, head=head, marker=marker, commits=tuple(commits))
+        return result(
+            BEHIND, head=head, marker=marker, commits=tuple(commits[:LIST_LIMIT]),
+            more=len(commits) > LIST_LIMIT,
+        )
     if how == gitwatch.NO_GIT:
         return result(
             ERROR, head=head, marker=marker, reason="git could not be run."

@@ -235,9 +235,25 @@ def test_a_comparison_always_asks_before_removing_server_only_files(folder):
     stub._confirm_removals.return_value = False
     stub._on_deploy_scan(deploy.token, rule, object())
     stub._confirm_removals.assert_called_once()
-    assert deploy.removals == [] and deploy.complete is False
+    # Kept on the server - and still marked: server-only files (uploads,
+    # caches) are not a gap in the commit, and holding the marker back for
+    # them re-compared the whole folder on every commit, asking each time.
+    assert deploy.removals == [] and deploy.complete is True
     args, kwargs = stub._finish_deploy.call_args
-    assert kwargs.get("removals") == [] and kwargs.get("mark") is False
+    assert kwargs.get("removals") == [] and kwargs.get("mark") is True
+
+
+def test_kept_git_deletions_still_hold_the_marker_back(folder):
+    # A commit diff is different: what it would remove, git deleted. Keeping
+    # those leaves the server short of the commit, so it is not marked.
+    rule, deploy = make_rule(folder), make_deploy(lock_held=True)
+    stub = scan_stub(deploy)
+    removals = [f"/site/old{i}.php" for i in range(fmt._BULK_REMOVAL + 1)]
+    stub._confirm_production.return_value = True
+    stub._confirm_removals.return_value = False
+    stub._send_targets(deploy, rule, [], removals)
+    assert deploy.complete is False
+    assert stub._finish_deploy.call_args[1]["mark"] is False
 
 
 def test_accepted_removals_are_sent_with_the_finish(folder):
@@ -257,8 +273,36 @@ def test_nothing_to_send_after_a_comparison_marks_when_clean(folder):
     stub._send_targets(deploy, rule, [], [])
     stub._finish_deploy.assert_called_once()
     args, kwargs = stub._finish_deploy.call_args
-    assert "already in step" in args[1]
+    # Nothing fixed yet: the last look at git may still withhold the marker,
+    # so what happened is said once the server has answered.
+    assert args[1] is None
     assert kwargs["mark"] is True
+
+
+def test_in_step_and_marked_says_both():
+    deploy = make_deploy(lock_held=True, compared=True)
+    stub = finished_stub(deploy)
+    stub._on_deploy_finished(deploy.token, dm.Closed(released=True, marker_written=True))
+    args, kwargs = stub._close_deploy.call_args
+    assert "already in step with the server" in args[1]
+    assert "the server is now at" in args[1] and kwargs["kind"] == "done"
+
+
+def test_in_step_but_withheld_by_the_recheck_does_not_claim_a_mark():
+    deploy = make_deploy(lock_held=True, compared=True, markable=False,
+                         unmarked="the folder was edited while it was being deployed")
+    stub = finished_stub(deploy)
+    stub._on_deploy_finished(deploy.token, dm.Closed(released=True))
+    args, kwargs = stub._close_deploy.call_args
+    assert "already in step with the server" in args[1]
+    assert "not marked: the folder was edited" in args[1]
+
+
+def test_an_ungated_comparison_in_step_still_says_so(folder):
+    rule, deploy = make_rule(folder), make_deploy(compared=True)  # no lock held
+    stub = bind(tab_stub(), FileManagerTab, "_send_targets")
+    stub._send_targets(deploy, rule, [], [])
+    assert "already in step" in stub._finish_deploy.call_args[0][1]
 
 
 def test_nothing_to_send_for_a_commit_diff_keeps_its_wording(folder):
@@ -348,7 +392,8 @@ def failure_stub(deploy, rule_id="r1"):
         _activity_events={},
     )
     return bind(
-        stub, FileManagerTab, "_on_sync_scan_failed", "_on_sync_scan_error", "_fail_deploy_scan"
+        stub, FileManagerTab, "_on_sync_scan_failed", "_on_sync_scan_error",
+        "_fail_deploy_scan", "_scan_not_for_deploy",
     )
 
 
@@ -376,7 +421,7 @@ def test_a_retry_that_cannot_restart_the_scan_releases_the_lock():
     deploy = make_deploy(lock_held=True, compared=True)
     stub = bind(
         tab_stub(_sync_running=set(), _deploy_scans={"r1": deploy.token},
-                 _deploys={deploy.token: deploy}),
+                 _deploys={deploy.token: deploy}, _sync_retries={"r1": 1}),
         FileManagerTab, "_retry_sync", "_fail_deploy_scan",
     )
     stub._sync_now.return_value = False
@@ -390,7 +435,7 @@ def test_a_retry_that_finds_a_scan_already_running_waits_for_it():
     deploy = make_deploy(lock_held=True, compared=True)
     stub = bind(
         tab_stub(_sync_running={"r1"}, _deploy_scans={"r1": deploy.token},
-                 _deploys={deploy.token: deploy}),
+                 _deploys={deploy.token: deploy}, _sync_retries={"r1": 1}),
         FileManagerTab, "_retry_sync",
     )
     stub._sync_now.return_value = False
@@ -402,8 +447,9 @@ def test_a_retry_that_finds_a_scan_already_running_waits_for_it():
 def test_scan_result_for_a_deploy_goes_to_the_deploy(folder):
     rule, report = make_rule(folder), object()
     stub = bind(
-        tab_stub(_sync_running={"r1"}, _sync_retries={}, _deploy_scans={"r1": "tok"}),
-        FileManagerTab, "_on_sync_scan",
+        tab_stub(_sync_running={"r1"}, _sync_retries={}, _deploy_scans={"r1": "tok"},
+                 _deploys={"tok": make_deploy()}),
+        FileManagerTab, "_on_sync_scan", "_scan_not_for_deploy",
     )
     stub._rule.return_value = rule
     stub._on_sync_scan({"rule_id": "r1", "report": report})
@@ -433,8 +479,8 @@ def test_a_late_report_for_a_closed_deploy_is_dropped_not_synced_plainly(folder)
     rule = make_rule(folder)
     stub = bind(
         tab_stub(_sync_running={"r1"}, _sync_retries={}, _deploy_scans={"r1": "gone"},
-                 _deploys={}, _closing=False),
-        FileManagerTab, "_on_sync_scan", "_on_deploy_scan",
+                 _deploys={}, _closing=False, _activity_events={}),
+        FileManagerTab, "_on_sync_scan", "_on_deploy_scan", "_scan_not_for_deploy",
     )
     stub._rule.return_value = rule
     stub._on_sync_scan({"rule_id": "r1", "report": object()})
@@ -444,23 +490,123 @@ def test_a_late_report_for_a_closed_deploy_is_dropped_not_synced_plainly(folder)
     assert stub._deploy_scans == {}
 
 
-def test_failure_to_start_leaves_an_earlier_deploys_scan_in_flight(folder):
+def test_a_scan_already_running_is_waited_for_not_failed(folder):
     rule, deploy = make_rule(folder), make_deploy(lock_held=True)
-    stub = bind(tab_stub(_deploy_scans={"r1": "old"}), FileManagerTab, "_compare_for_deploy")
-    stub._sync_now.return_value = False  # a scan for the rule is already running
+    stub = bind(
+        tab_stub(_deploy_scans={"r1": "old"}, _sync_running={"r1"}),
+        FileManagerTab, "_compare_for_deploy",
+    )
     stub._compare_for_deploy(deploy, rule)
-    assert stub._deploy_scans == {"r1": "old"}
+    assert stub._deploy_scans == {"r1": deploy.token}
+    assert stub._deploy_rescan == {"r1"}
+    stub._sync_now.assert_not_called()
+    stub._finish_deploy.assert_not_called()
+
+
+def test_a_comparison_that_cannot_start_fails_the_deploy(folder):
+    rule, deploy = make_rule(folder), make_deploy(lock_held=True)
+    stub = bind(
+        tab_stub(_deploy_scans={}, _sync_running=set()),
+        FileManagerTab, "_compare_for_deploy",
+    )
+    stub._sync_now.return_value = False
+    stub._compare_for_deploy(deploy, rule)
+    assert stub._deploy_scans == {}
     assert stub._finish_deploy.call_args[1]["kind"] == "failed"
+
+
+def rescan_stub(folder, deploy, **attrs):
+    values = dict(
+        _sync_running={"r1"}, _sync_retries={}, _closing=False, _activity_events={},
+        _deploy_scans={"r1": deploy.token}, _deploys={deploy.token: deploy},
+        _deploy_rescan={"r1"},
+    )
+    values.update(attrs)
+    stub = bind(
+        tab_stub(**values), FileManagerTab,
+        "_on_sync_scan", "_on_sync_scan_error", "_scan_not_for_deploy", "_fail_deploy_scan",
+    )
+    stub._rule.return_value = make_rule(folder)
+    return stub
+
+
+def test_the_scan_that_was_running_is_dropped_and_a_fresh_one_runs(folder):
+    deploy = make_deploy(lock_held=True, compared=True)
+    plain = object()
+    stub = rescan_stub(folder, deploy, _activity_events={"r1": plain})
+    stub._sync_now.return_value = True
+    stub._on_sync_scan({"rule_id": "r1", "report": object()})
+    stub._on_deploy_scan.assert_not_called()   # not this deploy's to use
+    stub._upload_tree.assert_not_called()      # nor a plain sync's any more
+    stub._sync_now.assert_called_once()        # the deploy's own comparison
+    assert stub._deploy_scans == {"r1": deploy.token}
+    assert stub._deploy_rescan == set()
+    assert stub._activity_events == {}         # the plain sync's entry is closed
+
+
+def test_the_fresh_scan_then_reaches_the_deploy(folder):
+    deploy = make_deploy(lock_held=True, compared=True)
+    stub = rescan_stub(folder, deploy, _deploy_rescan=set())
+    report = object()
+    stub._on_sync_scan({"rule_id": "r1", "report": report})
+    stub._on_deploy_scan.assert_called_once_with(deploy.token, stub._rule.return_value, report)
+
+
+def test_a_failed_scan_that_was_running_still_starts_the_deploys(folder):
+    deploy = make_deploy(lock_held=True, compared=True)
+    stub = rescan_stub(folder, deploy)
+    stub._sync_now.return_value = True
+    stub._on_sync_scan({"rule_id": "r1", "error": "server dropped"})
+    stub._finish_deploy.assert_not_called()
+    stub._sync_now.assert_called_once()
+
+
+def test_a_fresh_scan_that_cannot_start_releases_the_lock(folder):
+    deploy = make_deploy(lock_held=True, compared=True)
+    stub = rescan_stub(folder, deploy)
+    stub._sync_now.return_value = False
+    stub._on_sync_scan({"rule_id": "r1", "report": object()})
+    args, kwargs = stub._finish_deploy.call_args
+    assert args[0] is deploy and kwargs["kind"] == "failed"
+    assert stub._deploy_scans == {}
 
 
 def test_abandoning_deploys_clears_pending_scans():
     stub = bind(
         tab_stub(_deploys={}, _deploy_roots={}, _deploy_waiting={}, _deploy_offline={},
-                 _deploy_scans={"r1": "tok"}),
+                 _deploy_scans={"r1": "tok"}, _sync_running=set(), _sync_retries={"r1": 3}),
         FileManagerTab, "_abandon_deploys",
     )
     stub._abandon_deploys()
     assert stub._deploy_scans == {}
+    assert stub._sync_retries == {}  # the pending retry is called off
+
+
+def test_abandoning_keeps_a_scan_in_flight_so_its_result_is_dropped(folder):
+    deploy = make_deploy(lock_held=True, compared=True)
+    stub = bind(
+        tab_stub(_deploys={deploy.token: deploy}, _deploy_roots={"/site": deploy.token},
+                 _deploy_waiting={}, _deploy_offline={}, _activity_events={},
+                 _deploy_scans={"r1": deploy.token}, _sync_running={"r1"},
+                 _sync_retries={}, _closing=False),
+        FileManagerTab, "_abandon_deploys", "_on_sync_scan", "_scan_not_for_deploy",
+    )
+    stub._rule.return_value = make_rule(folder)
+    stub._abandon_deploys()
+    requeued = stub._deploy_offline["r1"]
+    assert requeued.token != deploy.token and requeued.break_lock is False
+    # The report of the abandoned deploy's comparison lands after all:
+    stub._on_sync_scan({"rule_id": "r1", "report": object()})
+    stub._upload_tree.assert_not_called()       # not a plain, ungated sync
+    stub._on_deploy_scan.assert_not_called()
+    assert stub._deploy_scans == {} and stub._sync_running == set()
+
+
+def test_a_called_off_retry_starts_nothing():
+    stub = bind(tab_stub(_sync_retries={}, _sync_running=set()), FileManagerTab, "_retry_sync")
+    stub._retry_sync("r1")
+    stub._sync_now.assert_not_called()
+    stub._fail_deploy_scan.assert_not_called()
 
 
 def test_again_resets_the_comparison_state():
@@ -520,13 +666,12 @@ def test_nothing_is_offered_for_removal_when_the_local_side_was_cut_short(folder
     assert stub._report_targets(rule, whole)[1] == ["/site/late.php"]
 
 
-def test_nothing_to_send_with_a_withheld_marker_says_why(folder):
-    rule = make_rule(folder)
+def test_nothing_to_send_with_a_withheld_marker_says_why():
     deploy = make_deploy(lock_held=True, compared=True, markable=False,
                          unmarked="there are uncommitted changes in x; commit or stash them")
-    stub = bind(tab_stub(), FileManagerTab, "_send_targets")
-    stub._send_targets(deploy, rule, [], [])
-    outcome = stub._finish_deploy.call_args[0][1]
+    stub = finished_stub(deploy)
+    stub._on_deploy_finished(deploy.token, dm.Closed(released=True))
+    outcome = stub._close_deploy.call_args[0][1]
     assert "already in step" in outcome and "not marked: there are uncommitted changes" in outcome
 
 
@@ -601,6 +746,18 @@ def test_again_resets_the_recheck_and_the_break_expectation():
     assert fresh.rechecked is False and fresh.break_expect is None
 
 
+def test_again_never_carries_a_lock_break_over():
+    # "Try again" after "Break the lock" - or a re-run after reconnecting -
+    # must not break whoever holds the lock by then.
+    seen = dm.LockInfo(by="x", at="2020-01-01T00:00:00Z", session="s")
+    deploy = make_deploy(break_lock=True, break_expect=seen, lock_lost=True)
+    fresh = deploy.again()
+    assert fresh.break_lock is False and fresh.break_expect is None
+    assert fresh.lock_lost is False
+    asked = deploy.again(break_lock=True, break_expect=seen)
+    assert asked.break_lock is True and asked.break_expect is seen
+
+
 # ----- scan errors belong to the rule that asked --------------------------------------------
 def two_rule_stub(**attrs):
     d1 = make_deploy(rule_id="r1", lock_held=True, compared=True, remote="/one")
@@ -612,7 +769,7 @@ def two_rule_stub(**attrs):
     values.update(attrs)
     stub = bind(
         tab_stub(**values), FileManagerTab,
-        "_on_sync_scan", "_on_sync_scan_error", "_fail_deploy_scan",
+        "_on_sync_scan", "_on_sync_scan_error", "_fail_deploy_scan", "_scan_not_for_deploy",
     )
     return stub, d1, d2
 

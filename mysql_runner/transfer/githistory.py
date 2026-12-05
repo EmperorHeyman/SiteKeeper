@@ -157,22 +157,74 @@ def commit_log(
     return commits
 
 
-def working_tree_changes(repo: str, folder: str) -> list[str] | None:
-    """Uncommitted changes under ``folder``, as ``git status --porcelain`` lines.
+@dataclass(frozen=True)
+class FolderChanges:
+    """How a folder on disk differs from HEAD, as a comparison would see it."""
 
-    ``[]`` means the folder is exactly what HEAD has (untracked files count as
-    changes: a comparison would upload them). None when git cannot answer, which
-    callers must treat as "not known to be clean".
+    #: "XY path" (``git status --porcelain`` codes) for everything uncommitted
+    #: a comparison would act on: edited, staged, deleted, untracked. Paths
+    #: are relative to the folder.
+    dirty: list[str]
+    #: Paths git ignores but the folder's own rules do not ("dir/" for a whole
+    #: directory), relative to the folder. A comparison sends them like any
+    #: other file, yet no commit holds them.
+    ignored: list[str]
+
+
+def folder_changes(repo: str, folder: str, rules=None) -> FolderChanges | None:
+    """What under ``folder`` is not the commit, judged by the folder's rules.
+
+    ``rules`` (an ignore.IgnoreRules) are the ones the comparison uses: a file
+    they leave out never goes up, so it cannot make the deploy differ from
+    the commit - a deploy-ignored scratch file must not keep a folder "dirty"
+    for good. None when git cannot answer, which callers must treat as "not
+    known to be clean".
     """
+    prefix_out = _run(folder, ["rev-parse", "--show-prefix"]) if folder else None
+    if prefix_out is None:
+        return None
+    # git prints paths relative to the repository's top, whatever -C says.
+    prefix = prefix_out.decode("utf-8", errors="replace").strip()
     out = _run(
         repo,
-        ["-c", "core.quotepath=false", "status", "--porcelain",
-         "--untracked-files=normal", "--", folder],
+        ["-c", "core.quotepath=false", "status", "--porcelain", "-z",
+         "--untracked-files=all", "--ignored=matching", "--", folder],
     )
     if out is None:
         return None
-    text = out.decode("utf-8", errors="replace")
-    return [line for line in text.splitlines() if line.strip()]
+    fields = out.decode("utf-8", errors="replace").split("\0")
+    dirty: list[str] = []
+    ignored: list[str] = []
+    index = 0
+    while index < len(fields):
+        item = fields[index]
+        index += 1
+        if len(item) < 4:
+            continue
+        code, path = item[:2], item[3:]
+        if "R" in code or "C" in code:
+            index += 1  # -z puts a rename's old name in the next field
+        if prefix and path.startswith(prefix):
+            path = path[len(prefix):]
+        is_dir = path.endswith("/")
+        if rules is not None and rules.is_ignored(path.rstrip("/"), is_dir=is_dir):
+            continue
+        if code == "!!":
+            ignored.append(path)
+        else:
+            dirty.append(f"{code} {path}")
+    return FolderChanges(dirty=dirty, ignored=ignored)
+
+
+def working_tree_changes(repo: str, folder: str, rules=None) -> list[str] | None:
+    """Uncommitted changes under ``folder`` a comparison would act on.
+
+    ``[]`` means the folder is exactly what HEAD has, as far as ``rules``
+    let anything go up (untracked files count: a comparison would upload
+    them). None when git cannot answer. See :func:`folder_changes`.
+    """
+    changes = folder_changes(repo, folder, rules)
+    return None if changes is None else changes.dirty
 
 
 def commit_subject(repo: str, sha: str) -> str:

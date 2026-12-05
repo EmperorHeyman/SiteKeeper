@@ -40,7 +40,7 @@ import socket
 import tempfile
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 from mysql_runner.transfer import gitwatch
@@ -180,6 +180,10 @@ class LockInfo:
     at: str = ""
     session: str = ""
     commit: str = ""
+    #: When the deploy holding it last said it is still running (see
+    #: refresh_lock). A big comparison and upload can take far longer than
+    #: STALE_AFTER; without this a live deploy would look abandoned.
+    seen: str = ""
 
     def age(self, now: float | None = None) -> float | None:
         stamp = parse_iso(self.at)
@@ -187,10 +191,17 @@ class LockInfo:
             return None
         return max(0.0, (time.time() if now is None else now) - stamp)
 
+    def idle(self, now: float | None = None) -> float | None:
+        """Seconds since the holder last showed signs of life."""
+        stamps = [s for s in (parse_iso(self.at), parse_iso(self.seen)) if s is not None]
+        if not stamps:
+            return None
+        return max(0.0, (time.time() if now is None else now) - max(stamps))
+
     def stale(self, now: float | None = None) -> bool:
         """Old enough to offer breaking. A lock nobody signed counts as stale."""
-        age = self.age(now)
-        return age is None or age > STALE_AFTER
+        idle = self.idle(now)
+        return idle is None or idle > STALE_AFTER
 
     def held_by(self, session: str) -> bool:
         """Whether this lock was taken under ``session``.
@@ -216,6 +227,7 @@ class LockInfo:
             "# when the deploy ends; one left behind by a crash can be deleted.\n"
             f"by: {self.by}\nat: {self.at}\nsession: {self.session}\n"
             f"commit: {self.commit}\n"
+            + (f"seen: {self.seen}\n" if self.seen else "")
         )
 
     @classmethod
@@ -226,6 +238,7 @@ class LockInfo:
             at=values.get("at", ""),
             session=values.get("session", ""),
             commit=values.get("commit", ""),
+            seen=values.get("seen", ""),
         )
 
 
@@ -276,6 +289,9 @@ class Closed:
     marker_written: bool = False
     released: bool = False
     error: str = ""
+    #: The deploy's own lock was gone - broken by someone - when it came to
+    #: finish: nothing was removed, marked or released.
+    lost: bool = False
 
 
 # ----- paths ----------------------------------------------------------------
@@ -440,9 +456,41 @@ def read_status(fs: RemoteFS, root: str) -> Status:
     return status
 
 
+def refresh_lock(fs: RemoteFS, root: str, session: str) -> tuple[bool, LockInfo | None]:
+    """Say a deploy is still running: stamp its lock with the time now.
+
+    (True, None) when the lock is still this session's and was stamped.
+    (False, holder) when it is not - broken by someone, and possibly taken by
+    them since (``holder`` None: no lock there at all). Raises TransferError
+    when the server cannot be asked; that says nothing about the lock, and
+    the caller simply tries again later.
+    """
+    current = peek_lock(fs, root)
+    if current is None or not current.held_by(session):
+        return False, current
+    write_small(fs, owner_path(root), replace(current, seen=now_iso()).to_text())
+    return True, None
+
+
+def _lock_lost(fs: RemoteFS, root: str, owner: str) -> tuple[bool, LockInfo | None]:
+    """Whether a deploy that took the lock under ``owner`` has lost it since."""
+    try:
+        holder = peek_lock(fs, root)
+    except (TransferError, OSError):
+        return False, None  # cannot tell; finish as before
+    if holder is None:
+        return True, None
+    # An unsigned lock is taken to be this deploy's: its owner file may just
+    # not have been written (take_lock carries on without it).
+    return bool(holder.session) and holder.session != owner, holder
+
+
 # ----- one deploy, start and end -----------------------------------------------
 def _same_lock(left: LockInfo, right: LockInfo) -> bool:
-    return (left.by, left.at, left.session) == (right.by, right.at, right.session)
+    def key(lock: LockInfo) -> tuple:
+        return (lock.by, lock.at, lock.session, lock.seen)
+
+    return key(left) == key(right)
 
 
 def open_gate(
@@ -500,6 +548,7 @@ def close_gate(
     marker: DeployMarker | None = None,
     removals: list | None = None,
     release: bool = True,
+    owner: str = "",
     on_progress=None,
 ) -> Closed:
     """Finish a deploy: removals, then the marker, then the lock. Never raises.
@@ -509,10 +558,23 @@ def close_gate(
     starts again from the marker that is there, and repeats the removals
     (deleting what is already gone is not an error). The lock is released
     whatever happened before it.
+
+    Given ``owner`` (the session that took the lock), a deploy whose lock was
+    broken meanwhile does none of that: someone else may be deploying now,
+    and removing files, naming a commit or releasing the lock would all land
+    on top of their deploy.
     """
     from mysql_runner.transfer.removal import delete_paths
 
     closed = Closed()
+    if release and owner:
+        lost, holder = _lock_lost(fs, root, owner)
+        if lost:
+            closed.lost = True
+            closed.error = "the deploy lock was broken while this ran" + (
+                f" - {holder.describe()} holds it now" if holder is not None else ""
+            )
+            return closed
     try:
         if removals:
             closed.removed, closed.failures = delete_paths(
