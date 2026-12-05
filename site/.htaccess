@@ -27,7 +27,7 @@ RewriteRule ^README\.md$ - [R=404,L]
 
 # /download and /download/ hand out the newest installer - a link that never goes
 # stale. Change the file name here with each release, together with the page.
-RewriteRule ^download/?$ https://%{HTTP_HOST}/download/Sitekeeper-1.16.0-Setup.exe [R=302,L]
+RewriteRule ^download/?$ https://%{HTTP_HOST}/download/Sitekeeper-1.16.1-Setup.exe [R=302,L]
 
 # Folders without the trailing slash (/wiki): add it here, on https.
 # Apache's own slash redirect would say http:// - it can't see the TLS proxy -

@@ -4,7 +4,25 @@ All notable changes to Sitekeeper are documented here. This project follows
 [Keep a Changelog](https://keepachangelog.com/) and
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.16.1] - 2026-12-05
+
+### Fixed
+- **Uploads no longer close Sitekeeper.** Since 1.15.0, Sitekeeper closed
+  the moment a commit deploy, an on-save sync, *Sync now*, a replace from
+  Compare or an upload Claude made through the app had a file to send.
+  Uploading selected files from the panes was not affected.
+
+  The commits that went down with it never reached the server, and the next
+  commit deploy does not always send them: where the server has no record
+  of the commit that is live - and almost no deploy since 1.15.0 got far
+  enough to write one - it sends only the new commit's files. After
+  updating, commit or stash what you are working on, then run *Sync now*
+  once on each folder that deploys on commit: it compares the whole folder
+  with the server and sends whatever is missing.
+
+  A deploy that crashed also left its lock on the server, so the next one
+  stops and says the lock names you and this computer. Choose **Break the
+  lock and deploy**.
 
 ### Added
 - **A Mac build.** Sitekeeper for macOS, for Apple Silicon and for Intel,
@@ -14,13 +32,9 @@ All notable changes to Sitekeeper are documented here. This project follows
   Apple certificate, so macOS stops it the first time; the release notes
   say how to let it through. On a Mac the vault always has a master
   password, there is no SQL Server console or WinSCP import, and the app
-  does not update itself.
-
-### Changed
-- **The update check stays off where there is nothing to install.** The
-  update manifest names a Windows installer, so on other systems the
-  automatic check, *Tools ▸ Check for updates…* and the Updates settings
-  are not there at all.
+  does not update itself: the update check, *Tools ▸ Check for updates…*
+  and the Updates settings are not there at all, since the update
+  manifest names a Windows installer.
 
 ## [1.16.0] - 2026-12-03
 
