@@ -6,21 +6,41 @@ All notable changes to Sitekeeper are documented here. This project follows
 
 ## [Unreleased]
 
+## [1.16.2] - 2026-12-05
+
 ### Added
 - **Deploy status.** *Sync ▾ ▸ Deploy status…* lists every folder set to
   deploy on commit, what commit its server is at, and which commits it has
   not got yet, with a **Deploy** button next to each that sends them the
   way a commit would (same lock, same rollback guard). The Sync button
-  shows how many folders have something to deploy. A server left with a
-  deploy lock by a deploy that did not finish offers **Break the lock and
-  deploy** when the lock is old or was taken from this computer (it asks
-  first unless the lock is old, and only breaks the lock it was shown). A folder
-  the server has no record of is deployed by comparing the whole folder
-  with the server, under the deploy lock, and the commit is recorded once
-  everything has arrived - unless the folder has uncommitted changes, which
-  are uploaded but not recorded, and the log says why. The same now goes
-  for the first commit deploy into a folder with no record: it compares the
-  whole folder once, instead of sending only that commit's files.
+  shows how many folders have something to deploy. A deploy lock left by a
+  deploy that did not finish, or taken from this computer, can be broken
+  there with **Break the lock and deploy** - always after asking, and only
+  the lock that was shown.
+
+### Changed
+- **A first deploy compares the whole folder.** When the server has no
+  record of what it is at, a commit deploy no longer sends only that
+  commit's files: it compares the whole folder with the server, under the
+  deploy lock, and records the commit once everything has arrived. Files
+  only the server has (uploads, caches) can be kept, and the commit is
+  recorded all the same, so the next commit does not compare and ask
+  again. Uncommitted changes in the folder are uploaded but not recorded,
+  and the log says why; files the folder's own ignore rules leave out do
+  not count, and files git ignores but the folder does not are listed,
+  because the comparison sends them.
+
+### Fixed
+- **A long deploy keeps its lock.** A deploy that took over ten minutes -
+  a big upload, a slow server - looked abandoned, and a colleague was
+  offered to break its lock while it was still running. A deploy now
+  renews its lock for as long as it is getting somewhere. One whose lock
+  is broken anyway still finishes its uploads, but no longer records the
+  commit, removes files, or releases the lock now held by someone else.
+- **Retrying no longer breaks someone else's lock.** After **Break the
+  lock and deploy**, a deploy re-run once a dropped connection came back
+  broke whatever lock was on the server by then - possibly a colleague's,
+  mid-deploy.
 
 ## [1.16.1] - 2026-12-05
 

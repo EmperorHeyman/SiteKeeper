@@ -1,4 +1,8 @@
 {
+  "Deploy status.": "Stav nasazení.",
+  "A first deploy compares the whole folder.": "První nasazení porovná celou složku.",
+  "A long deploy keeps its lock.": "Dlouhé nasazení si drží svůj zámek.",
+  "Retrying no longer breaks someone else's lock.": "Opakovaný pokus už neprolomí cizí zámek.",
   "Uploads no longer close Sitekeeper.": "Nahrávání už Sitekeeper nezavírá.",
   "A Mac build.": "Verze pro Mac.",
   "Sitekeeper updates itself.": "Sitekeeper se aktualizuje sám.",

@@ -185,18 +185,19 @@ footer {
     <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M10 3.2v9.6M6.2 9.2 10 13l3.8-3.8M4 16.6h12"/>
     </svg>
-    <span class="get-label"><span data-l="en">Download 1.16.1</span><span data-l="cs">Stáhnout 1.16.1</span></span>
+    <span class="get-label"><span data-l="en">Download 1.16.2</span><span data-l="cs">Stáhnout 1.16.2</span></span>
   </a>
 </header>
 
 <main>
-  <p class="eyebrow"><span data-l="en">Sitekeeper · 25 releases</span><span data-l="cs">Sitekeeper · 25 vydání</span></p>
+  <p class="eyebrow"><span data-l="en">Sitekeeper · 26 releases</span><span data-l="cs">Sitekeeper · 26 vydání</span></p>
   <h1><span data-l="en">Update history</span><span data-l="cs">Historie verzí</span></h1>
   <p class="lede">
     <span data-l="en">What changed in each version, newest first. Installed copies update themselves from 1.16.0 on; the full story of every change is in the <a href="https://github.com/EmperorHeyman/SiteKeeper/blob/main/CHANGELOG.md">CHANGELOG</a>.</span>
     <span data-l="cs">Co se změnilo v&nbsp;jednotlivých verzích, od nejnovější. Nainstalované kopie se od verze 1.16.0 aktualizují samy; podrobný popis každé změny najdete v&nbsp;souboru <a href="https://github.com/EmperorHeyman/SiteKeeper/blob/main/CHANGELOG.md">CHANGELOG</a>.</span>
   </p>
   <nav class="jump" aria-label="Versions">
+    <a class="pill" href="#v1-16-2">1.16.2</a>
     <a class="pill" href="#v1-16-1">1.16.1</a>
     <a class="pill" href="#v1-16-0">1.16.0</a>
     <a class="pill" href="#v1-15-0">1.15.0</a>
@@ -224,9 +225,31 @@ footer {
     <a class="pill" href="#v1-0-3">1.0.3</a>
   </nav>
 
+  <article class="release" id="v1-16-2">
+    <header>
+      <h2><a href="#v1-16-2">1.16.2</a> <span class="pill new"><span data-l="en">latest</span><span data-l="cs">nejnovější</span></span></h2>
+      <p class="date"><span data-l="en">5 December 2026</span><span data-l="cs">5.&nbsp;prosince 2026</span></p>
+    </header>
+    <div class="changes">
+      <h3 class="kind-fixed"><span data-l="en">Fixed</span><span data-l="cs">Opravy</span></h3>
+      <ul>
+        <li><span data-l="en">A long deploy keeps its lock.</span><span data-l="cs">Dlouhé nasazení si drží svůj zámek.</span></li>
+        <li><span data-l="en">Retrying no longer breaks someone else's lock.</span><span data-l="cs">Opakovaný pokus už neprolomí cizí zámek.</span></li>
+      </ul>
+      <h3 class="kind-added"><span data-l="en">New</span><span data-l="cs">Novinky</span></h3>
+      <ul>
+        <li><span data-l="en">Deploy status.</span><span data-l="cs">Stav nasazení.</span></li>
+      </ul>
+      <h3 class="kind-changed"><span data-l="en">Changed</span><span data-l="cs">Změny</span></h3>
+      <ul>
+        <li><span data-l="en">A first deploy compares the whole folder.</span><span data-l="cs">První nasazení porovná celou složku.</span></li>
+      </ul>
+    </div>
+  </article>
+
   <article class="release" id="v1-16-1">
     <header>
-      <h2><a href="#v1-16-1">1.16.1</a> <span class="pill new"><span data-l="en">latest</span><span data-l="cs">nejnovější</span></span></h2>
+      <h2><a href="#v1-16-1">1.16.1</a></h2>
       <p class="date"><span data-l="en">5 December 2026</span><span data-l="cs">5.&nbsp;prosince 2026</span></p>
     </header>
     <div class="changes">
@@ -777,7 +800,7 @@ footer {
 </main>
 
 <footer>
-  <span>Sitekeeper 1.16.1 · <span data-l="en">MIT licensed</span><span data-l="cs">licence MIT</span></span>
+  <span>Sitekeeper 1.16.2 · <span data-l="en">MIT licensed</span><span data-l="cs">licence MIT</span></span>
   <a href="https://rapl-group.eu/">RAPL Group, s.r.o.</a>
   <a href="../"><span data-l="en">Sitekeeper home</span><span data-l="cs">Domů na web Sitekeeperu</span></a>
   <a href="../wiki/"><span data-l="en">Handbook</span><span data-l="cs">Příručka</span></a>

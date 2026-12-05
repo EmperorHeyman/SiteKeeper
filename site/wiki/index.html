@@ -660,7 +660,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
     </svg>
     <span>Sitekeeper</span>
   </a>
-  <span class="version">v1.16.1</span>
+  <span class="version">v1.16.2</span>
   <span class="bar-spacer"></span>
   <div class="filter">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -743,7 +743,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
 
 <section id="top">
 <div data-l="en">
-  <p class="eyebrow">Handbook · version 1.16.1</p>
+  <p class="eyebrow">Handbook · version 1.16.2</p>
   <h1>Sitekeeper</h1>
   <p class="lede">
     Save a server once - encrypted locally - then double-click it. What opens
@@ -757,7 +757,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
     <span class="pill">Windows</span>
     <span class="pill">Python 3.10+</span>
     <span class="pill">MIT licensed</span>
-    <span class="pill new">1.16.1 · Uploads work again, and Sitekeeper for Mac</span>
+    <span class="pill new">1.16.2 · Deploy status, and safer deploy locks</span>
   </div>
 
   <div class="kinds">
@@ -821,7 +821,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
   </p>
 </div>
 <div data-l="cs" lang="cs">
-  <p class="eyebrow">Příručka · verze 1.16.1</p>
+  <p class="eyebrow">Příručka · verze 1.16.2</p>
   <h1>Sitekeeper</h1>
   <p class="lede">
     Server uložíte jednou - zašifrovaně, přímo ve svém počítači - a pak na něj
@@ -835,7 +835,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
     <span class="pill">Windows</span>
     <span class="pill">Python 3.10+</span>
     <span class="pill">licence MIT</span>
-    <span class="pill new">1.16.1 · Nahrávání zase funguje a Sitekeeper pro Mac</span>
+    <span class="pill new">1.16.2 · Stav nasazení a bezpečnější zámky</span>
   </div>
 
   <div class="kinds">
@@ -1986,7 +1986,7 @@ python main.py</code></pre>
     <table>
       <thead><tr><th>The server is at…</th><th>What happens</th></tr></thead>
       <tbody>
-        <tr><td>Nothing yet</td><td>Deploys as always, then writes the file.</td></tr>
+        <tr><td>Nothing yet</td><td>The whole folder is compared with the server, under the lock, and the difference goes up; the file is written once everything has arrived. Files only the server has (uploads, caches) can be kept, and the commit is recorded all the same. Uncommitted changes in the folder go up but are not recorded, and the log says why.</td></tr>
         <tr><td>Your exact commit</td><td>Nothing is sent: "already live - deployed by A at 14:05". This is what happens when you pull a commit somebody else already deployed.</td></tr>
         <tr><td>An older commit that yours includes</td><td>Everything since <em>that</em> commit goes up, not only your last one - so commits made while Sitekeeper was closed are caught up too.</td></tr>
         <tr><td>A commit yours does not include</td><td>Not deployed. You are behind, on another branch, or have not pulled: deploying would put older files back over a colleague's work. The strip says so and offers <strong>Deploy anyway…</strong>, which asks once more before replacing what is live.</td></tr>
@@ -1997,10 +1997,15 @@ python main.py</code></pre>
     While a deploy runs it holds a lock on the folder,
     <code>.sitekeeper-lock</code>, so two people committing in the same minute
     cannot both pass that check. A second deploy finds it and says who is
-    deploying; one that has not finished in ten minutes - an app that crashed,
-    most likely - is offered to be broken. Both files are left out of every
-    upload, comparison and removal. Delete the marker and the next commit
-    deploys as if for the first time.
+    deploying. A deploy renews its lock every couple of minutes while it is
+    getting somewhere, so a long upload never looks abandoned; a lock nobody
+    has renewed for ten minutes - an app that crashed, most likely - is
+    offered to be broken. Breaking always asks first, and breaks only the lock
+    you were shown: if someone took it in the meantime, theirs is left alone.
+    A deploy whose lock was broken anyway finishes its uploads, but does not
+    record the commit, remove files or release the lock. Both files are left
+    out of every upload, comparison and removal. Delete the marker and the
+    next commit deploys as if for the first time.
   </p>
   <p>
     If the server cannot be checked - the marker will not read, or the
@@ -2008,6 +2013,31 @@ python main.py</code></pre>
     <strong>Try again</strong> or <strong>Deploy without checking</strong>. A
     server that will not create the lock at all (some FTP servers refuse names
     starting with a dot) deploys as before, without a marker.
+  </p>
+
+  <h4>Deploy status <span class="pill new">new in 1.16.2</span></h4>
+  <p>
+    <em>Sync ▾ ▸ Deploy status…</em> lists every folder in the tab that deploys
+    on commit, with what its server says and a button to deploy it - the same
+    deploy a commit would start, with the same lock and the same rollback
+    guard:
+  </p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>The folder shows…</th><th>What it means</th></tr></thead>
+      <tbody>
+        <tr><td>Up to date</td><td>The server is at your HEAD, or nothing under the folder changed since its commit.</td></tr>
+        <tr><td><em>N</em> commits not deployed</td><td>The server is at an older commit that yours includes. The commits that touched the folder are listed, newest first, and <strong>Deploy <em>N</em> commits</strong> sends them.</td></tr>
+        <tr><td>No record</td><td>The server has no marker yet. <strong>Deploy</strong> compares the whole folder once and records your HEAD.</td></tr>
+        <tr><td>A deploy is running</td><td>Someone holds the lock. One that has gone quiet, or was taken from this computer, offers <strong>Break the lock and deploy</strong>, which asks first.</td></tr>
+        <tr><td>Anything in red</td><td>Deploying would roll the server back (pull first), or the server or git could not be asked; the line says which.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    The <strong>Sync</strong> button counts the folders with something to deploy
+    (“· 2 to deploy”). The window only reads the server and never takes the
+    lock, so opening it is always safe; <strong>Refresh</strong> reads again.
   </p>
   <div class="note">
     <p>
@@ -2100,7 +2130,7 @@ python main.py</code></pre>
     <table>
       <thead><tr><th>Server je na…</th><th>Co se stane</th></tr></thead>
       <tbody>
-        <tr><td>Zatím ničem</td><td>Nasadí se jako vždy a soubor se zapíše.</td></tr>
+        <tr><td>Zatím ničem</td><td>Celá složka se pod zámkem porovná se serverem a nahraje se rozdíl; soubor se zapíše, až dorazí všechno. Soubory, které má jen server (nahrané obrázky, cache), můžou zůstat a commit se zaznamená i tak. Necommitnuté změny ve složce se nahrají, ale nezaznamenají, a záznam řekne proč.</td></tr>
         <tr><td>Přesně vašem commitu</td><td>Nic se neposílá: „already live - deployed by A at 14:05“. Tohle nastane, když si stáhnete commit, který už někdo nasadil.</td></tr>
         <tr><td>Starším commitu, který ten váš obsahuje</td><td>Nahraje se všechno od <em>toho</em> commitu, ne jen váš poslední - takže se doženou i commity udělané, když byl Sitekeeper zavřený.</td></tr>
         <tr><td>Commitu, který ten váš neobsahuje</td><td>Nenasadí se. Jste pozadu, na jiné větvi nebo jste nestáhli změny: nasazení by přes práci kolegy vrátilo starší soubory. Lišta to řekne a nabídne <strong>Deploy anyway…</strong>, které se ještě jednou zeptá, než nahradí to, co je naostro.</td></tr>
@@ -2111,10 +2141,15 @@ python main.py</code></pre>
     Po dobu nasazování drží složku zamčenou souborem
     <code>.sitekeeper-lock</code>, takže dva lidé, kteří commitnou ve stejné
     minutě, nemůžou kontrolou projít oba. Druhé nasazení zámek najde a řekne,
-    kdo zrovna nasazuje; zámek, který se do deseti minut neuvolnil - nejspíš po
-    pádu aplikace -, nabídne prolomit. Oba soubory jsou vynechané ze všech
-    nahrávání, porovnání i mazání. Když značku smažete, další commit se nasadí,
-    jako by to bylo poprvé.
+    kdo zrovna nasazuje. Nasazení svůj zámek každých pár minut obnovuje, dokud
+    se posouvá dál, takže dlouhé nahrávání nikdy nevypadá jako opuštěné;
+    zámek, který deset minut nikdo neobnovil - nejspíš po pádu aplikace -,
+    nabídne prolomit. Prolomení se vždy nejdřív zeptá a prolomí jen zámek,
+    který jste viděli: když ho mezitím vzal někdo jiný, ten jeho zůstane.
+    Nasazení, kterému někdo zámek přesto prolomil, dokončí nahrávání, ale
+    nezaznamená commit, nic nesmaže a zámek neuvolní. Oba soubory jsou
+    vynechané ze všech nahrávání, porovnání i mazání. Když značku smažete,
+    další commit se nasadí, jako by to bylo poprvé.
   </p>
   <p>
     Když server nejde zkontrolovat - značka se nedá přečíst nebo spojení
@@ -2122,6 +2157,31 @@ python main.py</code></pre>
     again</strong> nebo <strong>Deploy without checking</strong>. Server, který
     zámek vůbec nevytvoří (některé FTP servery odmítají názvy začínající
     tečkou), nasazuje jako dřív, bez značky.
+  </p>
+
+  <h4>Stav nasazení <span class="pill new">novinka v 1.16.2</span></h4>
+  <p>
+    <em>Sync ▾ ▸ Deploy status…</em> vypíše každou složku na kartě, která se
+    nasazuje při commitu, s tím, co o ní říká server, a s tlačítkem k nasazení -
+    stejnému, jaké by spustil commit, se stejným zámkem i stejnou ochranou
+    proti vrácení starší verze:
+  </p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Složka ukazuje…</th><th>Co to znamená</th></tr></thead>
+      <tbody>
+        <tr><td>Up to date</td><td>Server je na vašem HEAD, nebo se od jeho commitu ve složce nic nezměnilo.</td></tr>
+        <tr><td><em>N</em> commits not deployed</td><td>Server je na starším commitu, který ten váš obsahuje. Commity, které se složky týkaly, jsou vypsané od nejnovějšího a <strong>Deploy <em>N</em> commits</strong> je pošle.</td></tr>
+        <tr><td>No record</td><td>Server zatím nemá značku. <strong>Deploy</strong> jednou porovná celou složku a zaznamená váš HEAD.</td></tr>
+        <tr><td>A deploy is running</td><td>Někdo drží zámek. Zámek, který utichl nebo byl vzat z tohoto počítače, nabídne <strong>Break the lock and deploy</strong>, které se nejdřív zeptá.</td></tr>
+        <tr><td>Cokoli červeně</td><td>Nasazení by na serveru vrátilo starší verzi (nejdřív stáhněte změny), nebo se nepodařilo zeptat serveru či gitu; řádek řekne, co z toho.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    Tlačítko <strong>Sync</strong> ukazuje, kolik složek má co nasadit
+    („· 2 to deploy“). Okno server jen čte a zámek nikdy nebere, takže je
+    otevřít vždycky bezpečné; <strong>Refresh</strong> načte stav znovu.
   </p>
   <div class="note">
     <p>
@@ -2796,7 +2856,7 @@ Authorization: Bearer &lt;ticket&gt;
 Accept: application/json
 Cache-Control: no-store
 Connection: close
-User-Agent: Sitekeeper/1.16.1 (Windows)</code></pre>
+User-Agent: Sitekeeper/1.16.2 (Windows)</code></pre>
 
   <p>Enforced by the app, none of it negotiable:</p>
   <ul>
@@ -2880,7 +2940,7 @@ Authorization: Bearer &lt;ticket&gt;
 Accept: application/json
 Cache-Control: no-store
 Connection: close
-User-Agent: Sitekeeper/1.16.1 (Windows)</code></pre>
+User-Agent: Sitekeeper/1.16.2 (Windows)</code></pre>
 
   <p>Vynucuje to aplikace a nic z toho není k vyjednávání:</p>
   <ul>
@@ -3724,7 +3784,7 @@ example.cz - pma      = https://pma.cloudcore.cz/</code></pre>
 </section>
 
 <footer>
-  <span>Sitekeeper 1.16.1 -<span data-l="en">MIT licensed</span><span data-l="cs">licence MIT</span></span>
+  <span>Sitekeeper 1.16.2 -<span data-l="en">MIT licensed</span><span data-l="cs">licence MIT</span></span>
   <a href="https://rapl-group.eu/">RAPL Group, s.r.o.</a>
   <span data-l="en">Handbook last revised 28 October 2026</span>
   <span data-l="cs">Poslední revize příručky 28. října 2026</span>
