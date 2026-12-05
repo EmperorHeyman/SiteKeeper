@@ -21,6 +21,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -1592,6 +1593,12 @@ class FileManagerTab(QWidget):
         #: While a deploy holds a lock, it stamps the lock now and then: a big
         #: comparison and upload outlast STALE_AFTER, and a lock that looks
         #: abandoned invites a colleague to break it mid-deploy.
+        #: When a transfer or a scan last moved (time.monotonic), and when the
+        #: heartbeat last looked: a deploy stuck on a question left open, or
+        #: a connection that stalled, stops stamping its lock - so it can go
+        #: stale and be broken, which is what stale is for.
+        self._deploy_progress_at = 0.0
+        self._deploy_beat_at = 0.0
         self._deploy_heartbeat = QTimer(self)
         self._deploy_heartbeat.setInterval(_LOCK_REFRESH_MS)
         self._deploy_heartbeat.timeout.connect(self._refresh_deploy_locks)
@@ -2151,6 +2158,11 @@ class FileManagerTab(QWidget):
             (self._worker.tool_result, self._on_tool_result),
             (self._worker.tool_failed, self._on_tool_failed),
             (self._worker.tool_progress, self._on_tool_progress),
+            # Signs that a deploy is getting somewhere, for its lock's heartbeat.
+            (self._worker.progress, self._note_deploy_progress),
+            (self._worker.file_finished, self._note_deploy_progress),
+            (self._worker.queue_item, self._note_deploy_progress),
+            (self._worker.tool_progress, self._note_deploy_progress),
             (self._worker.folders_listed, self._on_folders_listed),
             (self._worker.folders_failed, self._on_folders_failed),
             (self._worker.edit_ready, self._on_edit_ready),
@@ -4326,9 +4338,21 @@ class FileManagerTab(QWidget):
                 )
             self._deploy_offline[deploy.rule_id] = deploy.again(entry=deploy.entry)
 
+    def _note_deploy_progress(self, *_args) -> None:
+        """A byte, a file or a scan step went by. See _refresh_deploy_locks."""
+        self._deploy_progress_at = time.monotonic()
+
     def _refresh_deploy_locks(self) -> None:
-        """Every deploy holding a lock says it is still running (the heartbeat)."""
-        if not self._connected or self._closing:
+        """Every deploy holding a lock says it is still running (the heartbeat).
+
+        Only when something has moved since the last beat. "Still running" is
+        the claim, and a deploy that sits on an unanswered production-guard
+        question, or on a connection that stopped answering, is not: left
+        unstamped, its lock goes stale after STALE_AFTER and can be broken.
+        """
+        moved = self._deploy_progress_at > self._deploy_beat_at
+        self._deploy_beat_at = time.monotonic()
+        if not moved or not self._connected or self._closing:
             return
         for deploy in list(self._deploys.values()):
             if deploy.lock_held and not deploy.lock_lost and deploy.remote:

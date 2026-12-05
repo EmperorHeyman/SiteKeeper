@@ -39,19 +39,40 @@ def test_the_heartbeat_stamps_only_locks_this_tab_holds():
     lost = make_deploy(rule_id="r3", remote="/three", lock_held=True, lock_lost=True)
     stub = bind(
         tab_stub(_connected=True, _closing=False, _deploy_session="me",
-                 _deploys={d.token: d for d in (held, ungated, lost)}),
-        FileManagerTab, "_refresh_deploy_locks",
+                 _deploys={d.token: d for d in (held, ungated, lost)},
+                 _deploy_progress_at=0.0, _deploy_beat_at=0.0),
+        FileManagerTab, "_refresh_deploy_locks", "_note_deploy_progress",
     )
+    stub._note_deploy_progress("a.php", 10, 100)
     stub._refresh_deploy_locks()
     stub._deploy_refresh_requested.emit.assert_called_once_with(
         held.token, {"root": "/site", "session": "me"}
     )
 
 
+def test_a_deploy_that_is_not_moving_stops_stamping_its_lock():
+    # Stuck on a question left open over lunch, or on a stalled connection:
+    # its lock must be able to go stale, or nothing could ever break it.
+    held = make_deploy(lock_held=True)
+    stub = bind(
+        tab_stub(_connected=True, _closing=False, _deploy_session="me",
+                 _deploys={held.token: held}, _deploy_progress_at=0.0, _deploy_beat_at=0.0),
+        FileManagerTab, "_refresh_deploy_locks", "_note_deploy_progress",
+    )
+    stub._refresh_deploy_locks()
+    stub._deploy_refresh_requested.emit.assert_not_called()
+    stub._note_deploy_progress()
+    stub._refresh_deploy_locks()
+    assert stub._deploy_refresh_requested.emit.call_count == 1
+    stub._refresh_deploy_locks()  # nothing moved since that beat
+    assert stub._deploy_refresh_requested.emit.call_count == 1
+
+
 def test_no_heartbeat_while_disconnected():
     held = make_deploy(lock_held=True)
     stub = bind(
-        tab_stub(_connected=False, _closing=False, _deploys={held.token: held}),
+        tab_stub(_connected=False, _closing=False, _deploys={held.token: held},
+                 _deploy_progress_at=5.0, _deploy_beat_at=0.0),
         FileManagerTab, "_refresh_deploy_locks",
     )
     stub._refresh_deploy_locks()

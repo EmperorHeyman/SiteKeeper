@@ -185,10 +185,13 @@ def folder_changes(repo: str, folder: str, rules=None) -> FolderChanges | None:
         return None
     # git prints paths relative to the repository's top, whatever -C says.
     prefix = prefix_out.decode("utf-8", errors="replace").strip()
+    # A minute, as for the log: the first status after files were touched
+    # refreshes git's index, and on a network share that took 20 s.
     out = _run(
         repo,
         ["-c", "core.quotepath=false", "status", "--porcelain", "-z",
          "--untracked-files=all", "--ignored=matching", "--", folder],
+        timeout=60.0,
     )
     if out is None:
         return None
