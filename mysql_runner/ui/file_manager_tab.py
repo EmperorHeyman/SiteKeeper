@@ -135,9 +135,22 @@ from mysql_runner.ui.remote_tools import (
     SnippetsDialog,
     ToolProgressBar,
 )
-from mysql_runner.ui.transfer_queue_panel import TransferQueuePanel, origin_with_note
+from mysql_runner.ui.transfer_queue_panel import (
+    TransferQueuePanel,
+    origin_key,
+    origin_with_note,
+)
 
 _PARENT = ".."
+
+#: Batches that start on their own, a file at a time, while you work - a save
+#: in a synced folder, an edit-in-place write-back. The queue opening for each
+#: of those would be the window twitching on every Ctrl+S, so it opens for them
+#: only when one fails.
+_QUIET_ORIGINS = frozenset({"save", "edit"})
+
+#: How long a queue that opened by itself stays up after a clean finish.
+_QUEUE_LINGER_MS = 4000
 _COLUMNS = ("Name", "Size", "Modified", "Mode", "Sync")
 _NAME, _SIZE, _MODIFIED, _MODE, _SYNC = range(5)
 
@@ -1635,6 +1648,16 @@ class FileManagerTab(QWidget):
         self._status_timer.setSingleShot(True)
         self._status_timer.setInterval(1000)
         self._status_timer.timeout.connect(self._refresh_deploy_status)
+        #: The queue opens itself when a batch starts and folds away again
+        #: after a clean finish - but only if it was the one that opened it.
+        #: Opened or closed by hand, it stays the way the user left it.
+        self._queue_auto_opened = False
+        self._queue_origin = ""
+        self._queue_running = False
+        self._queue_linger = QTimer(self)
+        self._queue_linger.setSingleShot(True)
+        self._queue_linger.setInterval(_QUEUE_LINGER_MS)
+        self._queue_linger.timeout.connect(self._fold_queue)
         #: Written into every deploy lock this tab takes. Per tab, not per
         #: app: one connection open in two tabs must not take the other's
         #: live lock for its own.
@@ -2242,10 +2265,32 @@ class FileManagerTab(QWidget):
         self._progress.setVisible(total > 0)
         self._cancel_btn.setVisible(total > 0)
         self._progress.setValue(0)
+        self._queue_origin = origin_key(origin)
+        self._queue_running = total > 0
         if total == 0:
             self._set_status("Nothing to transfer.")
-        elif total > 1:
-            self._queue_btn.setChecked(True)
+            return
+        self._queue_linger.stop()
+        if self._queue_origin not in _QUIET_ORIGINS:
+            self._open_queue()
+
+    def _open_queue(self) -> None:
+        """Show the queue on the batch's behalf, unless it is already up."""
+        if self._queue_btn.isChecked():
+            return
+        self._queue_btn.setChecked(True)
+        # After setChecked: the toggle handler clears this for every change,
+        # which is how a click by the user takes the queue back.
+        self._queue_auto_opened = True
+
+    def _fold_queue(self) -> None:
+        if not self._queue_auto_opened or not self._queue_btn.isChecked():
+            return
+        if self._queue_running or self._queue_panel.underMouse():
+            # Busy again, or being read right now; try again in a moment.
+            self._queue_linger.start()
+            return
+        self._queue_btn.setChecked(False)
 
     def _on_progress(self, name: str, transferred: int, total: int) -> None:
         if total > 0:
@@ -2261,6 +2306,7 @@ class FileManagerTab(QWidget):
         self._queue_done += 1
 
     def _on_queue_finished(self, completed: int, failed: int, cancelled: bool) -> None:
+        self._queue_running = False
         self._progress.setVisible(False)
         self._cancel_btn.setVisible(False)
         self._progress_label.setText("")
@@ -2272,6 +2318,14 @@ class FileManagerTab(QWidget):
         message = ", ".join(parts) + "."
         self._set_status(message)
         self.status_message.emit(message)
+        if failed:
+            # A failure is worth seeing whatever started the batch, quiet
+            # ones included, and the queue is where it can be retried.
+            self._queue_linger.stop()
+            self._open_queue()
+            self._queue_auto_opened = False
+        elif self._queue_auto_opened and not cancelled:
+            self._queue_linger.start()
         self._stats_cache.invalidate()
         # The local side may have gained files; the remote refresh is done by
         # the worker itself.
@@ -3382,7 +3436,7 @@ class FileManagerTab(QWidget):
                 flatten=rule.local,
                 rules=self._rule_ignores(rule),
                 quiet=True,
-                origin="sync",
+                origin="save",
             )
         gone = [rule.remote_for(change.path) for change in removals]
         gone = [path for path in gone if path and path != rule.remote]
@@ -5656,7 +5710,6 @@ class FileManagerTab(QWidget):
             RemoteFS.parent(wanted[0][1]) or "/",
             True,
         )
-        self._queue_btn.setChecked(True)
         self._set_status(
             f"Claude is uploading {len(wanted)} file(s) to {self._profile.label}."
         )
@@ -5697,7 +5750,6 @@ class FileManagerTab(QWidget):
                 origin_with_note("mcp", note),
             )
         )
-        self._queue_btn.setChecked(True)
         self._set_status(
             f"Claude is downloading {len(wanted)} file(s) from "
             f"{self._profile.label}."
@@ -6142,6 +6194,8 @@ class FileManagerTab(QWidget):
 
     def _queue_panel_visible(self, visible: bool) -> None:
         self._queue_panel.setVisible(visible)
+        self._queue_auto_opened = False
+        self._queue_linger.stop()
 
     # ----- permissions and links -----------------------------------------
     def _on_permissions(self) -> None:

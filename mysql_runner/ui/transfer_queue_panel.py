@@ -87,6 +87,11 @@ def origin_with_note(key: str, note: str) -> str:
     return f"{key}{_NOTE_SEP}{note}" if note else key
 
 
+def origin_key(origin: str) -> str:
+    """The trigger part of an origin string, without the note it carries."""
+    return str(origin or "").split(_NOTE_SEP, 1)[0]
+
+
 def _elide(text: str, limit: int = _NOTE_LIMIT) -> str:
     """One line, no longer than ``limit`` - a subject is not a paragraph."""
     text = " ".join(text.split())
