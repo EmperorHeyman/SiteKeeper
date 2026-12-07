@@ -113,7 +113,7 @@ from mysql_runner.transfer.syncrules import (
     normalise_remote,
 )
 from mysql_runner.transfer.treestat import FolderStatsCache, local_folder_stats
-from mysql_runner.transfer.watcher import Change, ChangeKind, DirectoryWatcher, summarise
+from mysql_runner.transfer.watcher import ChangeKind, DirectoryWatcher, summarise
 from mysql_runner.transfer.worker import ConnectionSpec, TransferWorker
 from mysql_runner.ui import theme
 from mysql_runner.ui.commit_plan_dialog import CommitPlanDialog
@@ -135,7 +135,6 @@ from mysql_runner.ui.remote_tools import (
     SnippetsDialog,
     ToolProgressBar,
 )
-from mysql_runner.ui.changes_panel import ChangesPanel
 from mysql_runner.ui.transfer_queue_panel import TransferQueuePanel, origin_with_note
 
 _PARENT = ".."
@@ -1497,8 +1496,6 @@ class FileManagerTab(QWidget):
     _edit_requested = pyqtSignal(str, str)
     _upload_quiet_requested = pyqtSignal(object, str, bool)
 
-    #: Marshals watcher callbacks (a plain thread) onto the GUI thread.
-    _watch_changes = pyqtSignal(object)
     #: Marshals a synced folder's local changes onto the GUI thread.
     _sync_changes = pyqtSignal(str, object)
     #: Marshals a synced folder's git commits onto the GUI thread.
@@ -1557,7 +1554,6 @@ class FileManagerTab(QWidget):
         self._history_store = HistoryStore()
         self._snippets = SnippetLibrary()
         self._stats_cache = FolderStatsCache()
-        self._watcher: DirectoryWatcher | None = None
         #: Watches the repository the local pane is inside even when no sync
         #: rule exists, so a commit there can offer itself for pushing.
         self._repo_watcher: GitCommitWatcher | None = None
@@ -1756,17 +1752,6 @@ class FileManagerTab(QWidget):
         panes.addWidget(self._remote)
         panes.setSizes([500, 500])
 
-        # What the watcher has seen, waiting to be sent. Above the queue on
-        # purpose: this is the deciding, the queue below it is the doing.
-        self._changes_panel = ChangesPanel()
-        self._changes_panel.setVisible(False)
-        self._changes_panel.upload_requested.connect(self._on_changes_upload)
-        self._changes_panel.reveal_requested.connect(self._on_changes_reveal)
-        self._changes_panel.count_changed.connect(self._on_changes_count)
-        self._changes_panel.selection_changed.connect(
-            lambda _count: self._refresh_actions()
-        )
-
         self._queue_panel = TransferQueuePanel(workers=self._settings.transfer_workers)
         self._queue_panel.setVisible(False)
         self._queue_panel.pause_requested.connect(self._pause_requested.emit)
@@ -1784,11 +1769,9 @@ class FileManagerTab(QWidget):
         # is the user's to drag - down to a sliver when it is in the way.
         split = QSplitter(Qt.Orientation.Vertical)
         split.addWidget(panes)
-        split.addWidget(self._changes_panel)
         split.addWidget(self._queue_panel)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 1)
-        split.setStretchFactor(2, 1)
         split.setCollapsible(0, False)
         layout.addWidget(split, 1)
 
@@ -1824,22 +1807,6 @@ class FileManagerTab(QWidget):
             )
         row.addSpacing(10)
 
-        self._mirror_box = QCheckBox("Mirror")
-        self._mirror_box.setToolTip(
-            "Keep both panes in step: entering a folder on one side enters the "
-            "matching folder on the other"
-        )
-        self._mirror_box.setChecked(self._settings.mirror_navigation)
-        self._mirror_box.toggled.connect(self._on_mirror_toggled)
-        row.addWidget(self._mirror_box)
-
-        self._watch_box = QCheckBox("Watch")
-        self._watch_box.setToolTip(self._watch_tooltip())
-        self._watch_box.toggled.connect(self._on_watch_toggled)
-        row.addWidget(self._watch_box)
-
-        row.addSpacing(12)
-
         # Comparing is occasional - a question you ask now and then, not a
         # mode you sit in - so it lives in the Sync menu, on F9, and in both
         # context menus rather than taking permanent space in the bar.
@@ -1856,32 +1823,23 @@ class FileManagerTab(QWidget):
         self._sync_btn.setMenu(sync_menu)
         row.addWidget(self._sync_btn)
 
-        # Ticking Watch opens the list; this is how it is reopened after it
-        # has been closed, and where the count lives so a tab that noticed
-        # something says so without being looked at.
-        self._changes_btn = QPushButton("Changes")
-        self._changes_btn.setCheckable(True)
-        self._changes_btn.setToolTip("Show what Watch has seen change on this machine")
-        self._changes_btn.toggled.connect(self._changes_panel_visible)
-        row.addWidget(self._changes_btn)
-
         self._queue_btn = QPushButton("Queue")
         self._queue_btn.setCheckable(True)
         self._queue_btn.setToolTip("Show the transfer queue (Ctrl+Shift+Q)")
         self._queue_btn.toggled.connect(self._queue_panel_visible)
         row.addWidget(self._queue_btn)
 
-        row.addSpacing(12)
-
-        self._undo_btn = QPushButton("Undo replace")
-        self._undo_btn.setToolTip("Restore the most recent file this app overwrote")
-        self._undo_btn.clicked.connect(self._on_undo_last)
-        row.addWidget(self._undo_btn)
-
-        history_btn = QPushButton("History")
-        history_btn.setToolTip("Files this app overwrote, and how to put them back")
-        history_btn.clicked.connect(self._on_history)
-        row.addWidget(history_btn)
+        # Undo is one step of the history, not a button of its own: it was
+        # greyed out nearly all the time and still took a slot in the bar.
+        self._history_btn = QToolButton()
+        self._history_btn.setObjectName("menubutton")
+        self._history_btn.setText("History  ▾")
+        self._history_btn.setToolTip("Files this app overwrote, and how to put them back")
+        self._history_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        history_menu = QMenu(self._history_btn)
+        history_menu.aboutToShow.connect(lambda: self._fill_history_menu(history_menu))
+        self._history_btn.setMenu(history_menu)
+        row.addWidget(self._history_btn)
 
         row.addStretch(1)
 
@@ -1924,17 +1882,6 @@ class FileManagerTab(QWidget):
         self._shell_buttons: list[QWidget] = [self._server_btn]
         row.addWidget(self._server_btn)
         return bar
-
-    def _watch_tooltip(self) -> str:
-        if self._settings.watch_autosync:
-            return (
-                "Notice local edits as they are saved, and upload them at "
-                "once (auto-upload is on in Settings)"
-            )
-        return (
-            "List local edits as they are saved, so you can pick what to "
-            "upload - files or whole folders"
-        )
 
     def _build_footer(self) -> QWidget:
         """The transfer bar: what acts on the current selection."""
@@ -2041,7 +1988,6 @@ class FileManagerTab(QWidget):
             pane.set_diff_colours(colours)
             pane.set_theme(enable)
         self._queue_panel.set_theme(enable)
-        self._changes_panel.set_theme(enable)
         activity = self._activity(create=False)
         if activity is not None:
             activity.set_theme(enable)
@@ -2049,9 +1995,10 @@ class FileManagerTab(QWidget):
 
     def apply_settings(self, settings: Settings) -> None:
         """Take new preferences without reconnecting."""
+        mirror_was = self._settings.mirror_navigation
         self._settings = settings
-        self._mirror_box.setChecked(settings.mirror_navigation)
-        self._watch_box.setToolTip(self._watch_tooltip())
+        if settings.mirror_navigation != mirror_was:
+            self._anchor_mirror(settings.mirror_navigation)
         self._queue_panel.set_workers(settings.transfer_workers)
         self._options_changed.emit(self._pool_options())
 
@@ -2190,7 +2137,6 @@ class FileManagerTab(QWidget):
         for signal, slot in incoming:
             signal.connect(slot)
 
-        self._watch_changes.connect(self._on_watch_changes)
         self._sync_changes.connect(self._on_sync_changes)
         self._sync_commit.connect(self._on_sync_commit)
         self._deploy_plan_ready.connect(self._on_deploy_plan)
@@ -2274,7 +2220,7 @@ class FileManagerTab(QWidget):
         self._apply_diff_marks()
         self._refresh_actions()  # the folder the buttons name just changed
         self._request_remote_stats(path, entries)
-        if self._mirror_box.isChecked():
+        if self._settings.mirror_navigation:
             self._mirror_to_local(path)
         # The other half of the pair a commit offer names - see _load_local.
         self._show_pane_commit_notice()
@@ -2288,7 +2234,6 @@ class FileManagerTab(QWidget):
         dialog = self._dialogs.get("history")
         if isinstance(dialog, HistoryDialog) and dialog.isVisible():
             dialog.refresh()
-        self._sync_undo_button()
 
     def _on_queue_started(self, total: int, origin: str = "") -> None:
         self._queue_total = total
@@ -2331,7 +2276,6 @@ class FileManagerTab(QWidget):
         # The local side may have gained files; the remote refresh is done by
         # the worker itself.
         self._load_local(self._local.path)
-        self._sync_undo_button()
 
     def _on_closed(self) -> None:
         self._connected = False
@@ -2489,11 +2433,9 @@ class FileManagerTab(QWidget):
         self._apply_diff_marks()
         self._refresh_actions()
         self._request_local_stats(target, entries)
-        if self._mirror_box.isChecked():
+        if self._settings.mirror_navigation:
             self._mirror_to_remote(target)
         self._apply_sync_marks()
-        if self._watcher is not None and self._watcher.root != target:
-            self._restart_watcher(target)
         self._watch_pane_repo(target)
         # A live commit offer is between two folders, and one of them just
         # changed, so what the strip says has to be worked out again.
@@ -2519,7 +2461,7 @@ class FileManagerTab(QWidget):
         return RemoteFS.parent(self._remote.path)
 
     # ----- mirrored navigation -------------------------------------------
-    def _on_mirror_toggled(self, enabled: bool) -> None:
+    def _anchor_mirror(self, enabled: bool) -> None:
         """(Re)anchor mirroring at the pair of directories on screen now.
 
         The anchor used to survive from whenever mirroring was first used, so
@@ -2958,143 +2900,6 @@ class FileManagerTab(QWidget):
         self._download_groups_requested.emit(
             (list(by_dir.items()), self._ignore_rules(), "compare")
         )
-
-    # ----- the watcher ---------------------------------------------------
-    def _on_watch_toggled(self, watching: bool) -> None:
-        if watching:
-            self._restart_watcher(self._local.path)
-            # The list is the point of watching, so it opens with the watch
-            # rather than waiting for the first save to justify itself.
-            self._changes_btn.setChecked(True)
-            return
-        if self._watcher is not None:
-            self._watcher.stop()
-            self._watcher = None
-            self._set_status("Stopped watching.")
-        # Whatever it already found stays on screen: the files are still
-        # different from the server, and closing the list would be the old
-        # behaviour of losing the answer as soon as it was given.
-        if not self._changes_panel.count():
-            self._changes_btn.setChecked(False)
-
-    def _restart_watcher(self, path: str) -> None:
-        if self._watcher is not None:
-            self._watcher.stop()
-            self._watcher = None
-        if not path or not os.path.isdir(path):
-            return
-        self._watcher = DirectoryWatcher(
-            path,
-            self._watch_changes.emit,
-            rules=self._ignore_rules(),
-            on_message=self.status_message.emit,
-        )
-        self._watcher.start(prime=True)
-        self._changes_panel.set_root(path)
-        auto = (
-            " and uploading changes"
-            if self._settings.watch_autosync
-            else "; saves will be listed below"
-        )
-        self._set_status(f"Watching {path}{auto}.")
-
-    def _on_watch_changes(self, changes: object) -> None:
-        if not isinstance(changes, list) or not changes:
-            return
-        self._load_local(self._local.path)
-        text = summarise(changes)
-        covering = self._sync_store.owner(self._profile.id, self._local.path)
-        if covering is not None and covering.mode is SyncMode.ON_SAVE:
-            # The synced folder is already uploading these; saying so beats
-            # uploading everything twice.
-            self._set_status(f"Changed locally: {text} (handled by the sync)")
-            return
-        if not self._settings.watch_autosync:
-            # The answer to "what changed?" is a list you can act on, not a
-            # status line the next message wipes.
-            self._changes_panel.add_changes(changes)
-            self._changes_btn.setChecked(True)
-            self._set_status(f"Changed locally: {text}")
-            return
-        if not self._connected:
-            self._set_status(f"Changed locally, but not connected: {text}")
-            return
-        self._upload_changes(changes)
-
-    def _upload_changes(self, changes: list[Change]) -> list[Change]:
-        """Send these changed files to the matching remote folders.
-
-        Returns what was actually handed to the queue, which is not always
-        what was asked for: a file deleted between being noticed and being
-        sent is dropped here, and a refused production confirmation drops the
-        lot. The changed-files panel clears its rows from this, so a row only
-        leaves the list when something really took it.
-        """
-        base = self._local.path
-        wanted = [
-            change
-            for change in changes
-            if change.kind in (ChangeKind.ADDED, ChangeKind.MODIFIED)
-            and os.path.isfile(change.path)
-        ]
-        if not wanted:
-            return []
-        if self._is_production and self._settings.production_guard:
-            # Auto-upload to production is exactly the accident this guard is
-            # for, so it asks - once per batch, not once per file.
-            if not self._confirm_production(f"upload {len(wanted)} changed file(s) to"):
-                self._watch_box.setChecked(False)
-                return []
-        # Read the destination once, before anything goes up, and send the
-        # batches quietly: the pane this target came from must not be moved by
-        # the upload it is aiming, or the next save nests inside the last one.
-        remote_base = self._remote.path
-        by_dir: dict[str, list[tuple[str, bool]]] = {}
-        for change in wanted:
-            rel_dir = os.path.dirname(change.rel)
-            target = (
-                RemoteFS.join(remote_base, rel_dir) if rel_dir else remote_base
-            )
-            by_dir.setdefault(target, []).append((change.path, False))
-        for target, group in by_dir.items():
-            self._upload_quiet_requested.emit(
-                (group, self._ignore_rules(), "watch"), target, True
-            )
-        self._set_status(f"Uploading {len(wanted)} changed file(s) from {base}.")
-        return wanted
-
-    # ----- the changed-files panel ----------------------------------------
-    def _changes_panel_visible(self, visible: bool) -> None:
-        self._changes_panel.setVisible(visible)
-        # Opening or closing the list moves where the loud button belongs.
-        self._refresh_actions()
-
-    def _on_changes_count(self, count: int) -> None:
-        """Carry the count onto the button, so a hidden list still speaks."""
-        self._changes_btn.setText(f"Changes ({count})" if count else "Changes")
-
-    def _on_changes_upload(self, changes: object) -> None:
-        """Send the files ticked in the panel to the remote pane's folder."""
-        if not isinstance(changes, list) or not changes:
-            return
-        if not self._connected:
-            self._set_status("Not connected, so nothing was sent.")
-            return
-        sent = self._upload_changes(changes)
-        if sent:
-            self._changes_panel.take_uploaded(sent)
-            self._queue_btn.setChecked(True)
-        elif not any(os.path.isfile(change.path) for change in changes):
-            # Gone from the disk between being noticed and being sent. A
-            # declined production confirmation also returns nothing, but that
-            # one has already said its piece in a dialog.
-            self._set_status("Those files are no longer on this machine.")
-
-    def _on_changes_reveal(self, path: object) -> None:
-        """Show one changed file's folder in the local pane."""
-        folder = os.path.dirname(str(path))
-        if folder and os.path.isdir(folder):
-            self._load_local(folder)
 
     # ----- synced folders -------------------------------------------------
     # A synced folder is a local directory paired with a remote one and a
@@ -6591,15 +6396,19 @@ class FileManagerTab(QWidget):
         if confirm != QMessageBox.StandardButton.Yes:
             return
         self._undo_requested.emit(entry.id)
-        self._sync_undo_button()
 
-    def _sync_undo_button(self) -> None:
-        available = self._history_store.latest_undoable(profile_id=self._profile.id)
-        self._undo_btn.setEnabled(available is not None)
-        self._undo_btn.setToolTip(
-            f"Restore {available.name}" if available is not None
-            else "Nothing to undo yet"
-        )
+    def _fill_history_menu(self, menu: QMenu) -> None:
+        """Undo the last replace, when there is one, then the full history."""
+        menu.clear()
+        latest = self._history_store.latest_undoable(profile_id=self._profile.id)
+        if latest is not None:
+            undo = menu.addAction(f"Undo: put back {latest.name}", self._on_undo_last)
+            undo.setShortcut(QKeySequence("Ctrl+Z"))
+            # The tab owns the real shortcut; this only shows it in the menu.
+            undo.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+            undo.setToolTip(latest.target)
+            menu.addSeparator()
+        menu.addAction("Show history…", self._on_history)
 
     def _show_digest(self, payload: object) -> None:
         if not isinstance(payload, dict):
@@ -6858,8 +6667,6 @@ class FileManagerTab(QWidget):
 
     def _restart_ignore_consumers(self) -> None:
         """Re-read the ignore rules everything currently watching is using."""
-        if self._watcher is not None:
-            self._restart_watcher(self._local.path)
         for rule_id in list(self._sync_watchers):
             rule = self._rule(rule_id)
             if rule is not None:
@@ -7081,17 +6888,9 @@ class FileManagerTab(QWidget):
             # point the loud button at the user's own disk.
             uploading = True
 
-        # A changed-files list with something ticked in it is the action on
-        # this screen. The footer pair steps back to secondary rather than
-        # offering a second filled button, which by the rule this whole theme
-        # is built on would be no louder than none.
-        deferring = self._changes_panel.isVisible() and bool(
-            self._changes_panel.selected()
-        )
-
         self._dress_action(
             self._upload_btn,
-            primary=uploading and not deferring,
+            primary=uploading,
             count=len(local),
             arrow="▲",
             verb="Upload",
@@ -7101,7 +6900,7 @@ class FileManagerTab(QWidget):
         )
         self._dress_action(
             self._download_btn,
-            primary=not uploading and not deferring,
+            primary=not uploading,
             count=len(remote),
             arrow="▼",
             verb="Download",
@@ -7171,9 +6970,6 @@ class FileManagerTab(QWidget):
         # in which case it stays until Windows cleans the temp directory.
         shutil.rmtree(self._edit_root, ignore_errors=True)
         shutil.rmtree(self._export_root, ignore_errors=True)
-        if self._watcher is not None:
-            self._watcher.stop()
-            self._watcher = None
         if self._repo_watcher is not None:
             self._repo_watcher.stop()
             self._repo_watcher = None

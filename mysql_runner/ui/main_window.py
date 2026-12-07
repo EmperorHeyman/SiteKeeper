@@ -1618,7 +1618,6 @@ class MainWindow(QMainWindow):
             # everywhere except where it had actually been silenced.
             settings.production_guard_off = []
         settings.production_guard = dialog.production_guard()
-        settings.watch_autosync = dialog.watch_autosync()
         settings.terminal_program = dialog.terminal_program()
         settings.terminal_send_password = dialog.terminal_send_password()
         settings.editor_program = dialog.editor_program()

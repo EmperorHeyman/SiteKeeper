@@ -107,8 +107,6 @@ class Settings:
     # servers that matter, and someone who deploys to one production site all
     # day should not have to disarm it for the others too.
     production_guard_off: list[str] = field(default_factory=list)
-    # Upload changed files automatically while a tab is watching.
-    watch_autosync: bool = False
     # Preferred external terminal ("" picks the first one found).
     terminal_program: str = ""
     # Hand the password to that terminal. It becomes visible to anything that
@@ -172,7 +170,6 @@ class Settings:
             mirror_navigation=bool(data.get("mirror_navigation", False)),
             production_guard=bool(data.get("production_guard", True)),
             production_guard_off=cls._sane_ids(data.get("production_guard_off")),
-            watch_autosync=bool(data.get("watch_autosync", False)),
             terminal_program=str(data.get("terminal_program", "") or ""),
             terminal_send_password=bool(data.get("terminal_send_password", True)),
             editor_program=str(data.get("editor_program", "") or ""),

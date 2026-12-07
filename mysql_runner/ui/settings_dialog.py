@@ -348,22 +348,6 @@ class SettingsDialog(QDialog):
         self._ignore_defaults.setChecked(settings.ignore_defaults)
         self._mirror = QCheckBox("Mirror navigation between the two panes")
         self._mirror.setChecked(settings.mirror_navigation)
-        self._autosync = QCheckBox("Upload files as soon as you save them")
-        self._autosync.setChecked(settings.watch_autosync)
-        self._autosync.setToolTip(
-            "Applies to the Watch switch above the file panes, not to synced "
-            "folders, which have their own trigger."
-        )
-        autosync_note = QLabel(
-            "Turning on Watch in a tab makes Sitekeeper notice files as your "
-            "editor writes them. On its own it only tells you what changed; "
-            "with this ticked it also sends each file to the folder open on "
-            "the right, as soon as the file stops changing. Off is the safer "
-            "default - nothing leaves this machine until you press Upload."
-        )
-        autosync_note.setWordWrap(True)
-        autosync_note.setObjectName(_HINT_ROLE)
-
         self._mirror.setToolTip(
             "Entering a folder on one side opens the folder of the same name "
             "on the other, when there is one."
@@ -380,8 +364,6 @@ class SettingsDialog(QDialog):
         behaviour_form.addRow(self._ignore_rules)
         behaviour_form.addRow(self._ignore_defaults)
         behaviour_form.addRow(self._mirror)
-        behaviour_form.addRow(self._autosync)
-        behaviour_form.addRow(autosync_note)
         page_layout.addWidget(behaviour)
 
         terminal = QGroupBox("External programs")
@@ -553,9 +535,6 @@ class SettingsDialog(QDialog):
 
     def production_guard(self) -> bool:
         return self._guard.isChecked()
-
-    def watch_autosync(self) -> bool:
-        return self._autosync.isChecked()
 
     def terminal_program(self) -> str:
         return str(self._terminal.currentData() or "")

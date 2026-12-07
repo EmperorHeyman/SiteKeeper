@@ -323,7 +323,7 @@ class MCPDialog(QDialog):
         lines.append(
             "While Sitekeeper is open, files Claude uploads go through the "
             "transfer queue of whichever tab already holds that connection, "
-            "so they can be cancelled there and undone with Undo replace. "
+            "so they can be cancelled there and undone from History. "
             "With it closed, Claude uploads them itself and says so."
         )
         lines.append(

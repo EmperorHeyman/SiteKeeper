@@ -358,7 +358,7 @@ def _hand_over(
     where = "from" if download else "to"
     lines = [
         f"{verb} {sent}/{total} file(s) {where} {profile.label} through the "
-        "Sitekeeper queue (cancellable there, and undoable with Undo replace)."
+        "Sitekeeper queue (cancellable there, and undoable from History)."
     ]
     lines += [f"FAILED {line}" for line in failed[:5]]
     if len(failed) > 5:

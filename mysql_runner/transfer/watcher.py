@@ -114,13 +114,13 @@ class DirectoryWatcher:
             try:
                 changes = self.poll()
             except OSError as exc:
-                self._message(f"Watch stopped: {exc}")
+                self._message(f"Stopped watching for changes: {exc}")
                 return
             if changes:
                 try:
                     self._on_changes(changes)
                 except Exception as exc:  # a bad callback must not kill the thread
-                    self._message(f"Watch handler failed: {exc}")
+                    self._message(f"Handling a change failed: {exc}")
 
     def poll(self) -> list[Change]:
         """One pass. Returns the changes that have settled since the last one."""
