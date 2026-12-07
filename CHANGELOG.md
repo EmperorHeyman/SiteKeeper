@@ -6,7 +6,7 @@ All notable changes to Sitekeeper are documented here. This project follows
 
 ## [Unreleased]
 
-## [1.16.3] - 2026-12-07
+## [1.16.5] - 2026-12-07
 
 ### Changed
 - **A commit deploy trusts a server that has no record.** When a folder's
@@ -14,7 +14,7 @@ All notable changes to Sitekeeper are documented here. This project follows
   understanding that the server holds everything up to the HEAD your copy was
   at before it: only that commit's files are sent, nothing is listed or
   compared, and the commit is recorded - so every deploy after it follows the
-  marker. This replaces 1.16.2's "A first deploy compares the whole folder",
+  marker. This replaces the whole-folder comparison of 1.16.2 and 1.16.3,
   which read every file on the server (on a server with no shell, a download
   of the whole site). The catch is that commits the server never got, from
   before this one, are not sent until a file in them changes again. To bring a
@@ -27,6 +27,10 @@ All notable changes to Sitekeeper are documented here. This project follows
   or only the oldest one looked at, nothing is sent and Sitekeeper offers
   *Compare everything* (reads every file) or, where it knows the previous HEAD,
   *Assume it is at* it. The marker notes how its commit was found.
+
+## [1.16.3] - 2026-12-07
+
+### Changed
 - **Mac builds are for Apple Silicon only.** Each release now carries one Mac
   disk image, `Sitekeeper-<version>-macOS-AppleSilicon.dmg`; the Intel one is
   gone. A Mac with an Intel processor can keep using 1.16.2, the last build
@@ -45,9 +49,9 @@ All notable changes to Sitekeeper are documented here. This project follows
   server", on Windows and Mac alike. Folders the rules leave out are no longer
   opened, a *files only* folder no longer opens a subfolder it never reads, and
   a folder that really cannot be listed is now named in the error. After
-  updating, the next commit to such a folder records itself, so later commits
-  send only what changed; *Sync ▾ ▸ Deploy status…* ▸ *Deploy* does the same
-  for a folder that is not being committed to, after finding its commit.
+  updating, open *Sync ▾ ▸ Deploy status…* and press *Deploy* on a folder that
+  says it has no record: it is compared once and its commit recorded, so later
+  commits send only what changed.
 
 ### Notes
 - The macOS workflow no longer runs any action on the deprecated Node 20
