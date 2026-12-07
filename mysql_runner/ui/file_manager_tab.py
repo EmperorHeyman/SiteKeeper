@@ -270,6 +270,11 @@ class _FileTable(QTableWidget):
         if event.key() == Qt.Key.Key_Delete:
             self.delete_pressed.emit()
             return
+        if event.key() == Qt.Key.Key_Escape and self.selectionModel().hasSelection():
+            # A long listing has no empty row left to click into, and that was
+            # the only other way to let go of what you had picked.
+            self.clearSelection()
+            return
         super().keyPressEvent(event)
 
     def startDrag(self, _actions) -> None:  # noqa: N802 - Qt naming
@@ -687,6 +692,13 @@ class _FilePane(QWidget):
         self._title.setObjectName("title")
         self._count = QLabel("")
         self._count.setObjectName("hint")
+        # Shown only while something is picked: the way back out of a
+        # selection, for listings too long to have an empty spot to click.
+        self._clear_btn = QToolButton()
+        self._clear_btn.setText("✕ Clear")
+        self._clear_btn.setToolTip("Unselect everything in this pane (Esc)")
+        self._clear_btn.clicked.connect(self.clear_selection)
+        self._clear_btn.setVisible(False)
         self._back = _icon_button("back", "Back (Alt+Left)")
         self._back.clicked.connect(self.go_back)
         self._forward = _icon_button("forward", "Forward (Alt+Right)")
@@ -708,6 +720,7 @@ class _FilePane(QWidget):
         self._filter_edit.installEventFilter(self)
         header.addWidget(self._title)
         header.addWidget(self._count)
+        header.addWidget(self._clear_btn)
         header.addStretch(1)
         header.addWidget(self._filter_edit)
         self._nav_buttons = {
@@ -929,6 +942,7 @@ class _FilePane(QWidget):
     def _update_count(self, shown: list[RemoteEntry] | None = None) -> None:
         """The little truth next to the title: what is here, or what is picked."""
         selected = self.selected_entries()
+        self._clear_btn.setVisible(bool(selected))
         self.selection_changed.emit()
         if selected:
             size = sum(entry.size for entry in selected)
@@ -1097,6 +1111,9 @@ class _FilePane(QWidget):
     @property
     def history(self) -> NavHistory:
         return self._history
+
+    def clear_selection(self) -> None:
+        self._table.clearSelection()
 
     def selection(self) -> list[tuple[str, bool]]:
         """Selected (name, is_dir) pairs, excluding the ".." row."""
