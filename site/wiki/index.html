@@ -1433,7 +1433,7 @@ python main.py</code></pre>
   <p>On a production connection:</p>
   <ul>
     <li>its tab gets a red dot and tint, and the transfer pane's edge turns red instead of blue, so you always know where you are;</li>
-    <li>uploads, deletes, symlink changes, commands and watcher syncs all ask first;</li>
+    <li>uploads, deletes, symlink changes, commands and synced-folder uploads all ask first;</li>
     <li>handing the connection to VS Code over Remote-SSH asks first, because from then on the editor writes straight to the live box;</li>
     <li>Claude is granted access to it one connection at a time, beside that connection, so deploying to one live site does not arm the rest.</li>
   </ul>
@@ -1460,7 +1460,7 @@ python main.py</code></pre>
   <p>U produkčního připojení:</p>
   <ul>
     <li>jeho karta dostane červenou tečku a červený nádech a okraj panelu přenosů je červený místo modrého, takže vždy víte, kde jste;</li>
-    <li>nahrávání, mazání, změny symbolických odkazů, příkazy i synchronizace sledovaných složek si nejdřív vyžádají potvrzení;</li>
+    <li>nahrávání, mazání, změny symbolických odkazů, příkazy i nahrávání ze synchronizovaných složek si nejdřív vyžádají potvrzení;</li>
     <li>předání připojení do VS Code přes Remote-SSH si také nejdřív vyžádá potvrzení, protože od té chvíle editor zapisuje přímo na ostrý server;</li>
     <li>Claude získává přístup ke každému připojení zvlášť, přímo u daného připojení, takže nasazení na jeden ostrý web neodjistí ty ostatní.</li>
   </ul>
@@ -1908,11 +1908,11 @@ python main.py</code></pre>
     <code>vendor</code>, <code>.git</code>, caches, <code>.env</code>.
   </p>
   <p>
-    Rules apply to batch transfers, comparisons and the watcher. Right-click a
+    Rules apply to batch transfers, comparisons and synced folders. Right-click a
     file or folder ▸ <em>Never deploy</em> writes the rule for you, anchored to
     that exact path - a folder's rule takes everything below it - into the
-    <code>.deployignore</code> your transfers actually read, and anything
-    already watching re-reads it at once.
+    <code>.deployignore</code> your transfers actually read, and every synced
+    folder re-reads it at once.
   </p>
   <div class="note">
     <p>
@@ -1930,11 +1930,11 @@ python main.py</code></pre>
   </p>
   <p>
     Pravidla vyloučení z nasazení platí pro hromadné přenosy, porovnání
-    i sledované složky. Klikněte pravým tlačítkem na soubor nebo složku ▸
+    i synchronizované složky. Klikněte pravým tlačítkem na soubor nebo složku ▸
     <em>Never deploy</em> a pravidlo se zapíše za vás, ukotvené přesně k této
     cestě - pravidlo složky zahrne vše pod ní - do toho souboru
-    <code>.deployignore</code>, který vaše přenosy skutečně čtou, a vše, co už
-    složku sleduje, si ho okamžitě načte znovu.
+    <code>.deployignore</code>, který vaše přenosy skutečně čtou, a každá
+    synchronizovaná složka si ho okamžitě načte znovu.
   </p>
   <div class="note">
     <p>
