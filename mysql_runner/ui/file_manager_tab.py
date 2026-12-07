@@ -6534,97 +6534,61 @@ class FileManagerTab(QWidget):
 
     # ----- context menus -------------------------------------------------
     def _show_menu(self, position, *, remote: bool) -> None:
-        pane = self._remote if remote else self._local
-        selection = pane.selection()
         menu = QMenu(self)
         # Without this a disabled entry can only shrug; with it, it says why.
         menu.setToolTipsVisible(True)
-        has_shell = Capability.EXEC in self._capabilities
+        self._fill_pane_menu(menu, remote=remote)
+        menu.exec(position)
 
-        one_file = len(selection) == 1 and not selection[0][1]
+    def _fill_pane_menu(self, menu: QMenu, *, remote: bool) -> None:
+        """Right-click on a pane: what applies to what is picked, nothing more.
+
+        Entries that cannot apply are left out rather than greyed - the menu
+        was twenty-odd lines, most of them dead for any one click. The few
+        that stay disabled do so with a reason on their tooltip.
+        """
+        pane = self._remote if remote else self._local
+        selection = pane.selection()
+        one = len(selection) == 1
+        one_file = one and not selection[0][1]
         editor = self._editor()
         editor_name = self._editor_name()
-        if remote:
-            menu.addAction("Download", self._on_download).setEnabled(bool(selection))
-            menu.addAction(
-                "Edit locally",
-                lambda: self._on_edit_remote(selection[0][0]),
-            ).setEnabled(one_file)
-            in_editor = menu.addAction(
-                f"Open in {editor_name}",
-                lambda: self._open_remote_in_editor(selection[0][0]),
-            )
-            in_editor.setEnabled(one_file and editor is not None)
-            if editor is None:
-                in_editor.setToolTip(_NO_EDITOR_HINT)
-            elif not one_file:
-                in_editor.setToolTip(
-                    "Pick a single file. A folder goes to the entry below."
-                )
-            else:
-                in_editor.setToolTip(
-                    f"Downloads {selection[0][0]} and uploads every save back "
-                    "to the server while this tab is open."
-                )
-            folder_in_editor = menu.addAction(
-                f"Open this folder in {editor_name} over SSH",
-                self._open_remote_folder_in_editor,
-            )
-            blocked = _NO_EDITOR_HINT if editor is None else self._remote_ssh_block()
-            if blocked:
-                folder_in_editor.setEnabled(False)
-                folder_in_editor.setToolTip(blocked)
-            else:
-                folder_in_editor.setToolTip(
-                    f"{editor_name} edits the files where they are, over its "
-                    "own SSH session - nothing is downloaded. Needs its "
-                    "Remote-SSH extension."
-                )
-            menu.addSeparator()
-        else:
-            menu.addAction("Upload", self._on_upload).setEnabled(bool(selection))
-            menu.addAction(
-                "Open", lambda: self._on_open_local(selection[0][0])
-            ).setEnabled(one_file)
-            menu.addSeparator()
 
+        if remote:
+            if selection:
+                menu.addAction("Download", self._on_download)
+            if one_file:
+                menu.addAction(
+                    "Edit locally", lambda: self._on_edit_remote(selection[0][0])
+                )
+                in_editor = menu.addAction(
+                    f"Open in {editor_name}",
+                    lambda: self._open_remote_in_editor(selection[0][0]),
+                )
+                in_editor.setEnabled(editor is not None)
+                in_editor.setToolTip(
+                    _NO_EDITOR_HINT
+                    if editor is None
+                    else f"Downloads {selection[0][0]} and uploads every save "
+                    "back to the server while this tab is open."
+                )
+        else:
+            if selection:
+                menu.addAction("Upload", self._on_upload)
+            if one_file:
+                menu.addAction("Open", lambda: self._on_open_local(selection[0][0]))
+        if selection:
+            menu.addSeparator()
+            if one:
+                menu.addAction("Rename (F2)", self._on_rename)
+            menu.addAction("Delete (Del)", self._on_delete)
         menu.addAction("New folder (F7)", self._on_mkdir)
         menu.addAction("New file (Shift+F4)", self._on_mkfile)
-        menu.addAction("Rename (F2)", self._on_rename).setEnabled(len(selection) == 1)
-        menu.addAction("Delete (Del)", self._on_delete).setEnabled(bool(selection))
-        menu.addAction("Refresh", pane.refresh)
         menu.addSeparator()
 
         if remote:
-            menu.addAction("Permissions…", self._on_permissions).setEnabled(
-                len(selection) == 1 and Capability.CHMOD in self._capabilities
-            )
-            entry = pane.entry(selection[0][0]) if len(selection) == 1 else None
-            menu.addAction("Link target…", self._on_link_target).setEnabled(
-                entry is not None and entry.is_link
-            )
-            menu.addAction("Digest…", self._on_digest_selected).setEnabled(
-                len(selection) == 1 and not selection[0][1]
-            )
-            archive = menu.addAction("Archive on the server…", self._on_archive)
-            archive.setEnabled(bool(selection) and has_shell)
-            extract = menu.addAction("Unpack here…", self._on_extract)
-            extract.setEnabled(len(selection) == 1 and has_shell)
-            menu.addSeparator()
-            menu.addAction("Search here…", self._on_search).setEnabled(has_shell)
-            menu.addAction("Disk usage here…", self._on_disk_usage).setEnabled(has_shell)
-            # Not gated on has_shell: see _on_terminal.
-            menu.addAction("Open a shell here", self._on_terminal)
+            self._fill_server_menu(menu.addMenu("On the server"), selection)
             menu.addAction("Copy remote path", self._copy_remote_path)
-            menu.addSeparator()
-            menu.addAction(
-                "Start here next time", lambda: self._set_default_folder(remote=True)
-            ).setToolTip(
-                "Open this folder automatically whenever this connection is "
-                "opened"
-            )
-            menu.addSeparator()
-            menu.addAction("Compare with the server (F9)", lambda: self._on_compare())
         else:
             folder = self._selected_local_dir()
             synced = self._sync_store.find(self._profile.id, folder)
@@ -6632,14 +6596,9 @@ class FileManagerTab(QWidget):
                 "Sync folder" if synced is None else f"Sync folder ({synced.mode.label})"
             )
             self._fill_sync_menu(sync_menu)
-            self._fill_ignore_menu(menu, selection)
+            if selection:
+                self._fill_ignore_menu(menu, selection)
             menu.addSeparator()
-            menu.addAction(
-                "Start here next time", lambda: self._set_default_folder(remote=False)
-            ).setToolTip(
-                "Open this folder automatically whenever this connection is "
-                "opened"
-            )
             menu.addAction("Open in Explorer", self._open_in_explorer)
             local_in_editor = menu.addAction(
                 f"Open in {editor_name}", self._open_local_in_editor
@@ -6651,12 +6610,57 @@ class FileManagerTab(QWidget):
                 else "Opens what is selected, or this folder when nothing is."
             )
             menu.addAction("Copy path", self._copy_local_path)
-            menu.addSeparator()
-            menu.addAction("Compare with the server (F9)", lambda: self._on_compare())
-            git = menu.addAction("Git history…", self._open_git_history)
-            git.setEnabled(bool(find_repo(self._local.path)))
+        menu.addAction(
+            "Start here next time", lambda: self._set_default_folder(remote=remote)
+        ).setToolTip(
+            "Open this folder automatically whenever this connection is opened"
+        )
+        menu.addSeparator()
+        menu.addAction("Compare with the server (F9)", lambda: self._on_compare())
+        if not remote and find_repo(self._local.path):
+            menu.addAction("Git history…", self._open_git_history)
+        menu.addAction("Refresh", pane.refresh)
 
-        menu.exec(position)
+    def _fill_server_menu(self, sub: QMenu, selection: list[tuple[str, bool]]) -> None:
+        """Things that run on the server, for what is picked or the folder."""
+        sub.setToolTipsVisible(True)
+        has_shell = Capability.EXEC in self._capabilities
+        one = len(selection) == 1
+        entry = self._remote.entry(selection[0][0]) if one else None
+        if one and Capability.CHMOD in self._capabilities:
+            sub.addAction("Permissions…", self._on_permissions)
+        if entry is not None and entry.is_link:
+            sub.addAction("Link target…", self._on_link_target)
+        if one and not selection[0][1]:
+            sub.addAction("Digest…", self._on_digest_selected)
+        if has_shell and selection:
+            sub.addAction("Archive on the server…", self._on_archive)
+        if has_shell and one:
+            sub.addAction("Unpack here…", self._on_extract)
+        if not sub.isEmpty():
+            sub.addSeparator()
+        if has_shell:
+            sub.addAction("Search here…", self._on_search)
+            sub.addAction("Disk usage here…", self._on_disk_usage)
+        # Not gated on has_shell: see _on_terminal.
+        sub.addAction("Open a shell here", self._on_terminal)
+        editor_name = self._editor_name()
+        folder_in_editor = sub.addAction(
+            f"Open this folder in {editor_name} over SSH",
+            self._open_remote_folder_in_editor,
+        )
+        blocked = (
+            _NO_EDITOR_HINT if self._editor() is None else self._remote_ssh_block()
+        )
+        if blocked:
+            folder_in_editor.setEnabled(False)
+            folder_in_editor.setToolTip(blocked)
+        else:
+            folder_in_editor.setToolTip(
+                f"{editor_name} edits the files where they are, over its own "
+                "SSH session - nothing is downloaded. Needs its Remote-SSH "
+                "extension."
+            )
 
     # ----- excluding things from deploys ----------------------------------
     # The rules that keep node_modules and .env off a server are a text file
