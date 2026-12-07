@@ -38,7 +38,7 @@ from PyQt6.QtCore import (
     QUrl,
     pyqtSignal,
 )
-from PyQt6.QtGui import QBrush, QColor, QDrag, QKeySequence, QShortcut
+from PyQt6.QtGui import QActionGroup, QBrush, QColor, QDrag, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -3155,7 +3155,8 @@ class FileManagerTab(QWidget):
         )
         aside = (
             f" The pane is on {elsewhere}, but this rule keeps {rule.remote} - "
-            "Sync ▸ Synced folders… ▸ Server folder… changes it."
+            "Sync ▸ Synced folders ▸ Manage synced folders… ▸ Server folder… "
+            "changes it."
             if elsewhere
             else ""
         )
@@ -5505,96 +5506,120 @@ class FileManagerTab(QWidget):
         return text + "  ▾"
 
     def _fill_sync_menu(self, menu) -> None:
-        """Build the sync menu for whichever folder is in play."""
+        """Build the sync menu for whichever folder is in play.
+
+        Only what applies is listed. It used to show every entry and grey out
+        the ones that did not fit - fifteen lines, most of them dead, for a
+        menu people open to do one thing.
+        """
         menu.clear()
         local = self._selected_local_dir()
         rule = self._sync_store.find(self._profile.id, local) if local else None
-        name = (os.path.basename(local) or local) if local else "this folder"
-        title = menu.addAction(f"Folder: {name}")
-        title.setEnabled(False)
-        sync_now = menu.addAction(
-            "Sync now (upload changes)", lambda: self._sync_folder_now(local)
-        )
-        sync_now.setEnabled(bool(local))
-        compare = menu.addAction(
+        repo = find_repo(local) if local else None
+        name = (os.path.basename(local.rstrip("\\/")) or local) if local else ""
+
+        if local:
+            menu.addAction(
+                f"Sync “{name}” now", lambda: self._sync_folder_now(local)
+            ).setToolTip(f"Upload what changed in {local}")
+        menu.addAction(
             "Compare with the server (F9)", lambda: self._on_compare()
-        )
-        compare.setToolTip("Hash both sides and show exactly what differs")
-        history = menu.addAction("Git history…", self._open_git_history)
-        history.setToolTip(
-            "Every commit in this repository, and the files from any of them - "
-            "published as they were, without touching your working copy"
-        )
-        history.setEnabled(bool(find_repo(self._local.path)))
-        status = menu.addAction("Deploy status…", self._open_deploy_status)
-        status.setToolTip(
-            "Which commits each on-commit folder's server has not got yet, "
-            "with a one-click deploy"
-        )
-        status.setEnabled(
-            any(r.mode is SyncMode.ON_COMMIT for r in self._sync_rules())
-        )
+        ).setToolTip("Hash both sides and show exactly what differs")
+        if local:
+            self._fill_keep_in_sync(menu.addMenu(""), local, rule, repo)
+
+        git: list = []
         last = self._last_commit
         if last:
             # The offer a commit made survives being dismissed: the commit is
             # remembered, so pushing it is still one click away afterwards.
             commit = last.get("short") or "HEAD"
-            push_last = menu.addAction(
-                f"Push the last commit ({commit})", self._push_last_commit
-            )
             target = self._remote.path or "the folder open on the right"
-            push_last.setToolTip(
-                f"{last.get('detail', '')} - into {target}"
-            )
-            menu.addAction(
-                f"What the last commit ({commit}) would send\u2026",
+            git.append((
+                f"Push the last commit ({commit})", self._push_last_commit,
+                f"{last.get('detail', '')} - into {target}",
+            ))
+            git.append((
+                f"What the last commit ({commit}) would send…",
                 self._open_commit_plan,
-            ).setToolTip("Every file, and the server path each one lands on")
-        menu.addSeparator()
-        for mode, label in (
-            (SyncMode.ON_SAVE, "Keep in sync - on save"),
-            (SyncMode.ON_COMMIT, "Keep in sync - on git commit"),
-        ):
-            action = menu.addAction(label, lambda m=mode: self._arm_sync(local, m))
+                "Every file, and the server path each one lands on",
+            ))
+        if find_repo(self._local.path):
+            git.append((
+                "Git history…", self._open_git_history,
+                "Every commit in this repository, and the files from any of "
+                "them - published as they were, without touching your working "
+                "copy",
+            ))
+        if any(r.mode is SyncMode.ON_COMMIT for r in self._sync_rules()):
+            git.append((
+                "Deploy status…", self._open_deploy_status,
+                "Which commits each on-commit folder's server has not got yet, "
+                "with a one-click deploy",
+            ))
+        if git:
+            menu.addSeparator()
+            for label, slot, tip in git:
+                menu.addAction(label, slot).setToolTip(tip)
+
+        rules = self._sync_rules()
+        if rules:
+            menu.addSeparator()
+            listed = menu.addMenu(f"Synced folders ({len(rules)})")
+            for other in rules:
+                listed.addAction(
+                    f"Sync {other.local} now - {other.mode.label}, {other.scope}",
+                    lambda rid=other.id: self._sync_now(self._rule(rid)),
+                )
+            listed.addSeparator()
+            if len(rules) > 1:
+                listed.addAction("Sync all of them now", self._sync_all_now)
+            listed.addAction("Manage synced folders…", self._open_sync_dialog)
+            listed.addAction("Sync activity…", self._open_sync_activity)
+
+    def _fill_keep_in_sync(self, sub, local: str, rule, repo) -> None:
+        """One folder's trigger, as a choice of one, plus its two settings."""
+        state = rule.mode.label if rule is not None else "Off"
+        sub.setTitle(f"Keep in sync: {state}")
+        modes = [(SyncMode.OFF, "Off"), (SyncMode.ON_SAVE, "On save")]
+        if repo or (rule is not None and rule.mode is SyncMode.ON_COMMIT):
+            # Only a folder inside a repository can see a commit.
+            modes.append((SyncMode.ON_COMMIT, "On git commit"))
+        group = QActionGroup(sub)
+        current = rule.mode if rule is not None else SyncMode.OFF
+        for mode, label in modes:
+            if mode is SyncMode.OFF:
+                slot = (
+                    (lambda: self._on_sync_mode_changed(rule.id, SyncMode.OFF.value))
+                    if rule is not None
+                    else (lambda: None)
+                )
+            else:
+                slot = lambda m=mode: self._arm_sync(local, m)  # noqa: E731
+            action = sub.addAction(label, slot)
             action.setCheckable(True)
-            action.setChecked(rule is not None and rule.mode is mode)
-            action.setEnabled(bool(local))
-        scope = menu.addAction(
+            action.setChecked(mode is current)
+            group.addAction(action)
+        sub.addSeparator()
+        scope = sub.addAction(
             "Include subfolders", lambda: self._toggle_sync_scope(local)
         )
         scope.setCheckable(True)
         scope.setChecked(
             rule.recursive if rule is not None else self._sync_recursive_default
         )
-        scope.setEnabled(bool(local))
         scope.setToolTip(
             "Off syncs the files sitting in this folder and nothing below it - "
             "which is how a site root is synced without dragging every "
             "subfolder up with it"
         )
-        menu.addSeparator()
-        pause = menu.addAction(
-            "Pause this folder", lambda: self._on_sync_mode_changed(
-                rule.id if rule else "", SyncMode.OFF.value
+        if rule is not None:
+            sub.addSeparator()
+            sub.addAction(
+                "Forget this folder", lambda: self._stop_sync_folder(local)
+            ).setToolTip(
+                f"Stop syncing {rule.local} and drop its pairing with {rule.remote}"
             )
-        )
-        pause.setEnabled(rule is not None and rule.mode.is_live)
-        stop = menu.addAction(
-            "Stop syncing this folder", lambda: self._stop_sync_folder(local)
-        )
-        stop.setEnabled(rule is not None)
-        menu.addSeparator()
-        rules = self._sync_rules()
-        if rules:
-            listed = menu.addMenu(f"Folders synced here ({len(rules)})")
-            for other in rules:
-                listed.addAction(
-                    f"{other.local} - {other.mode.label}, {other.scope}",
-                    lambda rid=other.id: self._sync_now(self._rule(rid)),
-                )
-            menu.addAction("Sync all of them now", self._sync_all_now)
-        menu.addAction("Synced folders…", self._open_sync_dialog)
-        menu.addAction("Sync activity…", self._open_sync_activity)
 
     def _open_sync_dialog(self) -> None:
         dialog = self._dialogs.get("sync")

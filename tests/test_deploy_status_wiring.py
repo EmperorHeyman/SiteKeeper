@@ -385,7 +385,7 @@ def test_a_commit_refreshes_the_status(tmp_path):
 
 
 def test_the_sync_menu_has_a_deploy_status_entry_after_git_history(monkeypatch, tmp_path):
-    monkeypatch.setattr(fmt, "find_repo", lambda path: None)
+    monkeypatch.setattr(fmt, "find_repo", lambda path: str(tmp_path))
     actions = {}
     menu = MagicMock()
 
@@ -400,10 +400,9 @@ def test_the_sync_menu_has_a_deploy_status_entry_after_git_history(monkeypatch, 
     stub._fill_sync_menu(menu)
     labels = list(actions)
     assert labels.index("Deploy status…") == labels.index("Git history…") + 1
-    actions["Deploy status…"].setEnabled.assert_called_with(True)
 
 
-def test_the_deploy_status_entry_is_off_without_an_on_commit_folder(monkeypatch, tmp_path):
+def test_the_deploy_status_entry_is_gone_without_an_on_commit_folder(monkeypatch, tmp_path):
     monkeypatch.setattr(fmt, "find_repo", lambda path: None)
     actions = {}
     menu = MagicMock()
@@ -412,7 +411,8 @@ def test_the_deploy_status_entry_is_off_without_an_on_commit_folder(monkeypatch,
     stub._selected_local_dir.return_value = ""
     stub._sync_rules.return_value = [rule(str(tmp_path), mode=SyncMode.ON_SAVE)]
     stub._fill_sync_menu(menu)
-    actions["Deploy status…"].setEnabled.assert_called_with(False)
+    assert "Deploy status…" not in actions
+    assert "Git history…" not in actions  # find_repo says: no repository
 
 
 # ----- the window when there is nothing to read -----------------------------------------------
