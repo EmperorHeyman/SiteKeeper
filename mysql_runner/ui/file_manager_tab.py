@@ -1593,6 +1593,10 @@ class FileManagerTab(QWidget):
         self._git_watchers: dict[str, GitCommitWatcher] = {}
         #: Rules whose trigger fired while the connection was down.
         self._sync_pending: set[str] = set()
+        #: Of those, the ones only saves were waiting on. Their catch-up on
+        #: reconnect is background work like the saves themselves, so it is
+        #: sent as "save" and does not open the queue unless it fails.
+        self._sync_quiet: set[str] = set()
         #: The last commit noticed in the pane's repository and what it
         #: touched, so it can still be pushed after the notice is gone:
         #: {"repo", "detail", "short", "changes", "commit", "old", "branch"}.
@@ -3421,6 +3425,7 @@ class FileManagerTab(QWidget):
             return
         if not self._connected:
             self._sync_pending.add(rule.id)
+            self._sync_quiet.add(rule.id)
             self._set_status(
                 f"{rule.name}: {summarise(changes)} - waiting for the connection."
             )
@@ -5227,6 +5232,8 @@ class FileManagerTab(QWidget):
             # server's lock: the result is its to send, not a plain sync's.
             self._on_deploy_scan(deploy_token, rule, report)
             return
+        quiet = rule_id in self._sync_quiet
+        self._sync_quiet.discard(rule_id)
         if rule is None or report is None:
             return
         self._sync_transient.pop(rule_id, None)
@@ -5265,7 +5272,7 @@ class FileManagerTab(QWidget):
                 flatten=rule.local,
                 rules=self._rule_ignores(rule),
                 quiet=True,
-                origin="sync",
+                origin="save" if quiet else "sync",
             )
         if removals:
             shown = removals[:20]
@@ -5366,6 +5373,7 @@ class FileManagerTab(QWidget):
             timer.start(4000)
             return
         self._sync_retries.pop(rule_id, None)
+        self._sync_quiet.discard(rule_id)
         rule = self._rule(rule_id)
         entry = self._activity_events.pop(rule_id, None)
         if entry is not None:

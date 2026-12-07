@@ -77,3 +77,40 @@ def test_a_new_batch_holds_the_fold_off(real_tab):
 def test_nothing_to_send_does_not_open_it(real_tab):
     real_tab._on_queue_started(0, "")
     assert not real_tab._queue_btn.isChecked()
+
+
+# ----- saves made while the connection was down --------------------------------
+def _on_save_rule(tab):
+    from mysql_runner.transfer.syncrules import SyncMode, SyncRule
+
+    return tab._sync_store.put(SyncRule(
+        profile_id=tab._profile.id, local=tab._local.path, remote="/www",
+        mode=SyncMode.ON_SAVE,
+    ))
+
+
+def _scan_result(tab, rule, monkeypatch):
+    """Feed back a comparison that says one file must go up; return its origin."""
+    sent = []
+    monkeypatch.setattr(tab, "_report_targets", lambda r, rep: ([rule.local + "/index.php"], []))
+    monkeypatch.setattr(tab, "_upload_tree", lambda *a, **k: sent.append(k["origin"]))
+    tab._on_sync_scan({"rule_id": rule.id, "report": object()})
+    return sent
+
+
+def test_a_save_made_offline_catches_up_quietly_on_reconnect(real_tab, monkeypatch):
+    from mysql_runner.transfer.watcher import Change, ChangeKind
+
+    rule = _on_save_rule(real_tab)
+    real_tab._connected = False
+    path = real_tab._local_child("index.php")
+    real_tab._on_sync_changes(rule.id, [Change(ChangeKind.MODIFIED, "index.php", path)])
+    assert rule.id in real_tab._sync_pending and rule.id in real_tab._sync_quiet
+
+    assert _scan_result(real_tab, rule, monkeypatch) == ["save"]
+    assert rule.id not in real_tab._sync_quiet  # used up
+
+
+def test_a_sync_you_ask_for_is_not_quiet(real_tab, monkeypatch):
+    rule = _on_save_rule(real_tab)
+    assert _scan_result(real_tab, rule, monkeypatch) == ["sync"]
