@@ -1,10 +1,10 @@
 # Builds Sitekeeper for macOS and attaches it to the GitHub release.
 #
-# PyInstaller cannot cross-compile, so the Mac app is built here, on GitHub's
-# Macs: one for Apple Silicon, one for Intel. Each build is smoke-tested twice -
-# from source (every module imports, the main window and an SFTP tab come up)
-# and as the finished .app (it starts and stays up) - and only when both builds
-# pass are the disk images attached to the release for the version in
+# PyInstaller cannot cross-compile, so the Mac app is built here, on a GitHub
+# Mac with Apple Silicon (there is no Intel build). The build is smoke-tested
+# twice - from source (every module imports, the main window and an SFTP tab
+# come up) and as the finished .app (it starts and stays up) - and only when
+# both pass is the disk image attached to the release for the version in
 # mysql_runner/__init__.py. A failing build publishes nothing.
 #
 # Runs on every version tag pushed, on pushes to the mac-build branch, and by
@@ -22,16 +22,8 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: AppleSilicon
-          - runner: macos-15-intel
-            arch: Intel
+    name: Build (Apple Silicon)
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
 
@@ -49,7 +41,7 @@ jobs:
           grep -iv '^pyodbc' requirements.txt > "$RUNNER_TEMP/requirements-mac.txt"
           python -m pip install --upgrade pip
           # Wheels only for cryptography, and wheels first for the rest. Where
-          # the newest cryptography has no wheel (Intel Macs), pip would build
+          # the newest cryptography has no wheel for this Mac, pip would build
           # it against Homebrew's OpenSSL; the bundle then holds Python's older
           # libssl under the same name and the app dies at start with
           # "Symbol not found: _SSL_get0_group_name". The wheels carry their
@@ -87,7 +79,7 @@ jobs:
           mkdir -p "$stage"
           ditto dist/Sitekeeper.app "$stage/Sitekeeper.app"
           ln -s /Applications "$stage/Applications"
-          dmg="Sitekeeper-$VERSION-macOS-${{ matrix.arch }}.dmg"
+          dmg="Sitekeeper-$VERSION-macOS-AppleSilicon.dmg"
           # hdiutil on CI Macs now and then reports "Resource busy"; a retry clears it.
           for attempt in 1 2 3; do
             if hdiutil create -volname "Sitekeeper $VERSION" -srcfolder "$stage" -ov -format UDZO "$dmg"; then
@@ -99,9 +91,9 @@ jobs:
           echo "::error title=Make the disk image failed::hdiutil create failed three times"
           exit 1
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: Sitekeeper-macOS-${{ matrix.arch }}
+          name: Sitekeeper-macOS-AppleSilicon
           path: Sitekeeper-*-macOS-*.dmg
           if-no-files-found: error
 
@@ -114,7 +106,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dmg
           merge-multiple: true

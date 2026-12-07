@@ -2121,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "mysqlrunner"
-version = "1.16.2"
+version = "1.16.3"
 dependencies = [
  "rand",
  "serde",

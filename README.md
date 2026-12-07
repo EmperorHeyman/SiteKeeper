@@ -461,7 +461,7 @@ installer once ended up wrapping a 1.1.0 exe.
 ```powershell
 .\build_release.ps1                  # -> dist_onefile_upx\Sitekeeper.exe + release\*.zip
 powershell -ExecutionPolicy Bypass -File installer\build.ps1
-                                     # -> installer\Sitekeeper-1.16.2-Setup.exe
+                                     # -> installer\Sitekeeper-1.16.3-Setup.exe
 ```
 
 It builds from the virtual environment at `%USERPROFILE%\.venvs\mysqlrunner`, which needs
@@ -473,14 +473,15 @@ installer script also looks for the NSIS that ships with Tauri.
 
 ### macOS build
 
-PyInstaller cannot cross-compile, so the Mac app is built on GitHub's Macs by
-`.github/workflows/macos.yml`, from `SitekeeperMac.spec`: an Apple Silicon and an
-Intel `.app`, each wrapped in a disk image. It runs on every version tag pushed, on
-pushes to the `mac-build` branch, and by hand from the Actions tab. Each build is
-smoke-tested from source (`.github/scripts/mac_smoke.py`) and as the finished app,
-and only when both builds pass are the images attached to the GitHub release for the
-version in `mysql_runner/__init__.py` - creating that release, with the notes from
-`.github/scripts/release_notes.py`, if there is none yet.
+PyInstaller cannot cross-compile, so the Mac app is built on a GitHub Mac by
+`.github/workflows/macos.yml`, from `SitekeeperMac.spec`: one Apple Silicon `.app`
+wrapped in a disk image (there is no Intel build; the last one is 1.16.2). It runs on
+every version tag pushed, on pushes to the `mac-build` branch, and by hand from the
+Actions tab. The build is smoke-tested from source (`.github/scripts/mac_smoke.py`)
+and as the finished app, and only when both pass is the image attached to the
+GitHub release for the version in `mysql_runner/__init__.py` - creating that
+release, with the notes from `.github/scripts/release_notes.py`, if there is none
+yet.
 
 The app is signed ad hoc only, not with an Apple developer certificate, so macOS
 stops it on first open; the release notes give the way through (*Privacy & Security ▸

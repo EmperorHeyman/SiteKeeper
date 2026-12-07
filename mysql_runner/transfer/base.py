@@ -391,6 +391,12 @@ class RemoteFS(ABC):
 
         Symlinked directories are skipped by default: a link pointing at its
         own ancestor would otherwise walk forever.
+
+        As with ``os.walk``, the caller may edit the yielded ``entries`` list
+        in place: a directory taken out of it is never entered. A caller that
+        has no use for a directory should do that, because every directory the
+        walk enters is a listing the account may not be allowed to make - and
+        one refusal ends the whole walk.
         """
         stack = [path]
         seen: set[str] = set()
@@ -399,7 +405,16 @@ class RemoteFS(ABC):
             if current in seen:
                 continue
             seen.add(current)
-            entries = self.listdir(current)
+            try:
+                # A copy: callers prune it in place, and a backend is free to
+                # hand back a list it keeps (or a tuple).
+                entries = list(self.listdir(current))
+            except TransferError as exc:
+                if type(exc) is not TransferError:
+                    raise  # Unsupported and friends carry meaning of their own
+                # The server's words alone ("[Errno 13] permission denied")
+                # do not say which of hundreds of folders it was.
+                raise TransferError(f"{current}: {exc}") from exc
             yield current, entries
             for entry in entries:
                 if not entry.is_dir:

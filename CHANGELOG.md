@@ -6,6 +6,37 @@ All notable changes to Sitekeeper are documented here. This project follows
 
 ## [Unreleased]
 
+## [1.16.3] - 2026-12-07
+
+### Changed
+- **Mac builds are for Apple Silicon only.** Each release now carries one Mac
+  disk image, `Sitekeeper-<version>-macOS-AppleSilicon.dmg`; the Intel one is
+  gone. A Mac with an Intel processor can keep using 1.16.2, the last build
+  made for it, but will not get this or later versions.
+
+### Fixed
+- **A first deploy no longer stops on folders the server made.** On a server
+  read folder by folder (SFTP and FTP without a shell), comparing a folder
+  with its server listed every folder on the server before applying the
+  folder's ignore rules, so one the account may not read - a site's own
+  `uploads/tablet`, made mode 0700 for `www-data` - ended the whole comparison
+  with "[Errno 13] permission denied", even with `uploads/` in `.gitignore`. A
+  deploy that has to compare, which is every first one (the server has no
+  record of its commit), could then never finish: it recorded no commit, and
+  Deploy status went on saying "No record of what this folder is at on the
+  server", on Windows and Mac alike. Folders the rules leave out are no longer
+  opened, a *files only* folder no longer opens a subfolder it never reads, and
+  a folder that really cannot be listed is now named in the error. After
+  updating, open *Sync ▾ ▸ Deploy status…* and press *Deploy* on a folder that
+  says it has no record: it is compared once and its commit recorded, so later
+  commits send only what changed.
+
+### Notes
+- The macOS workflow no longer runs any action on the deprecated Node 20
+  runtime: `upload-artifact` is v7 and `download-artifact` v8 (both Node 24,
+  as `checkout` v5 and `setup-python` v6 already were). It builds on one
+  runner, `macos-15`, with no matrix.
+
 ## [1.16.2] - 2026-12-05
 
 ### Added

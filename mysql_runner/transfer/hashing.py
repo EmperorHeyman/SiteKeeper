@@ -271,8 +271,23 @@ def snapshot_remote(
     snapshot = TreeSnapshot(root=root)
     for current, entries in fs.walk(root):
         base_rel = relative_posix(root, current)
-        if not recursive and base_rel:
-            break  # fs.walk yields the root first, so this is a subdirectory
+        # Never enter what this snapshot will not use, as the local walk
+        # prunes in place too. Listing a folder is a request the account can
+        # be refused, and one refusal ends the walk: a site's ``uploads/``
+        # holds folders the web server made for itself (mode 0700, owned by
+        # www-data), the rules leave it out, and it used to be listed anyway.
+        entries[:] = [
+            entry
+            for entry in entries
+            if not entry.is_dir
+            or (
+                recursive
+                and not rules.is_ignored(
+                    f"{base_rel}/{entry.name}" if base_rel else entry.name,
+                    is_dir=True,
+                )
+            )
+        ]
         for entry in entries:
             rel = f"{base_rel}/{entry.name}" if base_rel else entry.name
             if rules.is_ignored(rel, is_dir=entry.is_dir):

@@ -44,8 +44,7 @@ def main() -> int:
     print(f"""## Download
 
 - **Windows:** the installer from https://sitekeeper.em-production.eu/download
-- **Mac with Apple Silicon** (M1 or newer; *About This Mac* says "Chip: Apple M…"): `Sitekeeper-{version}-macOS-AppleSilicon.dmg` below
-- **Mac with an Intel processor:** `Sitekeeper-{version}-macOS-Intel.dmg` below
+- **Mac with Apple Silicon** (M1 or newer; *About This Mac* says "Chip: Apple M…"): `Sitekeeper-{version}-macOS-AppleSilicon.dmg` below. There is no build for Intel Macs; the last one is 1.16.2.
 
 ### Opening it on a Mac for the first time
 
