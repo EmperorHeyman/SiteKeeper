@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field, asdict
 from enum import Enum
+from urllib.parse import urlsplit, urlunsplit
 
 
 class ConnectionKind(str, Enum):
@@ -59,6 +60,28 @@ class Environment(str, Enum):
     DEV = "dev"
     STAGING = "staging"
     PROD = "prod"
+
+
+def url_without_password(url: str) -> str:
+    """``url`` with any ``user:secret@`` cut down to ``user@``.
+
+    A phpMyAdmin address pasted as https://user:secret@host/ is stored as
+    typed, so anything that hands a URL to someone else has to go through
+    this first.
+    """
+    if not url or "@" not in url:
+        return url
+    try:
+        parts = urlsplit(url)
+        password = parts.password
+    except ValueError:
+        return url
+    if password is None:
+        return url
+    userinfo, _, host = parts.netloc.rpartition("@")
+    user = userinfo.split(":", 1)[0]
+    netloc = f"{user}@{host}" if user else host
+    return urlunsplit(parts._replace(netloc=netloc))
 
 
 #: Port used when a profile leaves the port field at 0.

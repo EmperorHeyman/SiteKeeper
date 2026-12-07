@@ -9,6 +9,7 @@ a native MySQL console, or a dual-pane file transfer view.
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 
@@ -51,7 +52,14 @@ from mysql_runner.db import engines
 from mysql_runner.runtime_mode import running_elevated
 from mysql_runner.storage.models import ConnectionKind, Environment, ServerProfile
 from mysql_runner.storage import provisioning
-from mysql_runner.storage.portable import PortableError, export_profiles, import_profiles
+from mysql_runner.storage.portable import (
+    PortableError,
+    export_profiles,
+    export_shared,
+    fresh_ids,
+    import_profiles,
+    inspect_bundle,
+)
 from mysql_runner.storage.settings import MIN_SIDEBAR_WIDTH, Settings
 from mysql_runner.storage.store import ServerStore
 from mysql_runner.transfer import connstr, shellaccess, spawn
@@ -730,37 +738,65 @@ class MainWindow(QMainWindow):
         item = self._tree.itemAt(position)
         if item is not None:
             self._tree.setCurrentItem(item)
-        profile = self._selected_profile()
+        # From the row under the mouse, not the current one: a heading cannot
+        # become current, so after clicking one the current row would still be
+        # whichever connection was picked before.
+        profile_id = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        profile = self._store.get(profile_id) if profile_id else None
         menu = QMenu(self._tree)
-        connect = menu.addAction("Connect", self._on_connect)
-        connect.setEnabled(profile is not None)
-        # Beside Connect, because it answers the question Connect asks: the
-        # two failures a saved connection has are "it is wrong" and "it is
-        # down", and opening a tab cannot tell them apart.
-        test = menu.addAction("Test connection", self._on_test_connection)
-        test.setEnabled(profile is not None)
-        # A terminal without opening the file manager first. It is listed for
-        # every transfer connection, FTP included: those borrow SSH on the
-        # same host, which is asked about once and then remembered.
-        terminal = menu.addAction("Open a terminal", self._on_open_terminal)
-        terminal.setEnabled(profile is not None and shellaccess.has_shell(profile))
-        external = menu.addAction(
-            "Open in PuTTY / your terminal", self._on_external_terminal
-        )
-        external.setEnabled(profile is not None and shellaccess.has_shell(profile))
-        menu.addSeparator()
+        self._fill_tree_menu(menu, item, profile)
+        menu.exec(self._tree.viewport().mapToGlobal(position))
+
+    def _fill_tree_menu(self, menu: QMenu, item, profile: ServerProfile | None) -> None:
+        """What applies to what was clicked - nothing greyed out.
+
+        A connection gets its own actions; a heading offers to export that
+        group; empty space is where new connections come from.
+        """
+        if profile is not None:
+            menu.addAction("Connect", self._on_connect)
+            # Beside Connect, because it answers the question Connect asks:
+            # the two failures a saved connection has are "it is wrong" and
+            # "it is down", and opening a tab cannot tell them apart.
+            menu.addAction("Test connection", self._on_test_connection)
+            if shellaccess.has_shell(profile):
+                # A terminal without opening the file manager first. Listed
+                # for FTP too: it borrows SSH on the same host, which is asked
+                # about once and then remembered.
+                menu.addAction("Open a terminal", self._on_open_terminal)
+                menu.addAction(
+                    "Open in PuTTY / your terminal", self._on_external_terminal
+                )
+            menu.addSeparator()
+            menu.addAction("Edit…", self._on_edit)
+            menu.addAction("Duplicate", self._on_duplicate)
+            menu.addAction("Move to a group…", self._on_change_group)
+            menu.addSeparator()
+            menu.addAction(
+                "Copy connection link", self._on_copy_link
+            ).setToolTip("sftp://user@host/path - without the password")
+            menu.addAction(
+                "Export…", lambda pid=profile.id: self._export_connections([pid])
+            ).setToolTip("Save this connection to a file you can give someone")
+            menu.addSeparator()
+            menu.addAction("Delete", self._on_delete)
+            return
+        group = item.data(0, _GROUP_ROLE) if item is not None else None
+        if group:
+            ids = [p.id for p in self._store.all() if _category_of(p) == group]
+            menu.addAction(
+                f"Export “{group}”…",
+                lambda ids=ids: self._export_connections(ids),
+            )
+            menu.addSeparator()
         menu.addAction("Add…", self._on_add)
         menu.addAction("Add from a hosting provider…", self._on_provision)
-        edit = menu.addAction("Edit…", self._on_edit)
-        edit.setEnabled(profile is not None)
-        duplicate = menu.addAction("Duplicate", self._on_duplicate)
-        duplicate.setEnabled(profile is not None)
-        delete = menu.addAction("Delete", self._on_delete)
-        delete.setEnabled(profile is not None)
-        if profile is not None:
+        menu.addAction("Add from a connection string…", self._on_paste_connection)
+        if not group:
             menu.addSeparator()
-            menu.addAction("Move to a group…", self._on_change_group)
-        menu.exec(self._tree.viewport().mapToGlobal(position))
+            menu.addAction("Import connections…", self._on_import)
+            if self._store.all():
+                menu.addAction("Export connections…", self._on_export)
 
     # ----- testing a saved connection -------------------------------------
     def _on_test_connection(self) -> None:
@@ -894,30 +930,57 @@ class MainWindow(QMainWindow):
 
     # ----- export / import ----------------------------------------------
     def _on_export(self) -> None:
+        """File menu: everything ticked to start with."""
+        self._export_connections(None)
+
+    def _export_connections(self, picked_ids: list[str] | None) -> None:
+        """Pick connections, then write them with or without their passwords.
+
+        From a connection's own menu only that one is ticked - the "send this
+        to a friend" case - and from the File menu all of them are.
+        """
+        from mysql_runner.ui.export_dialog import ExportDialog
+
         profiles = self._store.all()
         if not profiles:
             QMessageBox.information(self, "Nothing to export", "No servers saved yet.")
             return
-        passphrase, ok = QInputDialog.getText(
-            self,
-            "Export passphrase",
-            "Choose a passphrase to protect the exported file:",
-            QLineEdit.EchoMode.Password,
+        picked = set(picked_ids) if picked_ids is not None else {p.id for p in profiles}
+        dialog = ExportDialog(
+            profiles,
+            picked=picked,
+            category_of=_category_of,
+            category_key=_category_sort_key,
+            lookup=self._store.get,
+            parent=self,
         )
-        if not ok or not passphrase:
+        if not dialog.exec():
             return
+        chosen = dialog.chosen()
+        if len(dialog.picked()) == 1:
+            name = _file_name(dialog.picked()[0].label) or "connection"
+        else:
+            name = "connections"
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export connections", "connections.mrx", "Sitekeeper Export (*.mrx)"
+            self, "Export connections", f"{name}.mrx", "Sitekeeper Export (*.mrx)"
         )
         if not path:
             return
         try:
-            export_profiles(profiles, passphrase, path)
-        except PortableError as exc:
+            if dialog.include_passwords():
+                export_profiles(chosen, dialog.passphrase(), path)
+            else:
+                export_shared(chosen, path)
+        except (PortableError, OSError) as exc:
             QMessageBox.critical(self, "Export failed", str(exc))
             return
-        QMessageBox.information(
-            self, "Export complete", f"Exported {len(profiles)} server(s)."
+        how = (
+            "encrypted, with passwords"
+            if dialog.include_passwords()
+            else "without passwords"
+        )
+        self.statusBar().showMessage(
+            f"Exported {len(chosen)} connection(s), {how}, to {path}", 8000
         )
 
     def _on_import(self) -> None:
@@ -926,22 +989,52 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        passphrase, ok = QInputDialog.getText(
-            self,
-            "Import passphrase",
-            "Enter the passphrase for this file:",
-            QLineEdit.EchoMode.Password,
-        )
-        if not ok:
-            return
+        # Look before asking: a file shared without passwords has no
+        # passphrase, and asking for one would only confuse whoever got it.
         try:
-            profiles = import_profiles(path, passphrase)
+            info = inspect_bundle(path)
+        except PortableError as exc:
+            QMessageBox.critical(self, "Import failed", str(exc))
+            return
+        passphrase = ""
+        if info.encrypted:
+            passphrase, ok = QInputDialog.getText(
+                self,
+                "Import passphrase",
+                "This file is encrypted. Enter its passphrase:",
+                QLineEdit.EchoMode.Password,
+            )
+            if not ok:
+                return
+        try:
+            profiles = fresh_ids(import_profiles(path, passphrase))
         except PortableError as exc:
             QMessageBox.critical(self, "Import failed", str(exc))
             return
         count = self._store.add_many(profiles)
         self._refresh_server_list()
-        QMessageBox.information(self, "Import complete", f"Imported {count} server(s).")
+        message = f"Imported {count} connection(s)."
+        if not info.encrypted:
+            message += (
+                "\n\nThe file had no passwords in it. Add them with Edit… "
+                "before connecting, where one is needed."
+            )
+        QMessageBox.information(self, "Import complete", message)
+
+    def _on_copy_link(self) -> None:
+        """Put the selected connection on the clipboard as a URL, no password."""
+        profile = self._selected_profile()
+        if profile is None:
+            return
+        link = connstr.to_url(profile)
+        if not link:
+            return
+        QApplication.clipboard().setText(link)
+        self.statusBar().showMessage(
+            f"Copied {link} - no password in it. Paste it into File ▸ Add from "
+            "a connection string.",
+            8000,
+        )
 
     # ----- WinSCP and connection strings ---------------------------------
     def _on_import_winscp(self) -> None:
@@ -2271,6 +2364,12 @@ def _startup_message() -> str:
 def _category_of(profile: ServerProfile) -> str:
     """The heading a connection belongs under."""
     return profile.group.strip() or _CATEGORY_OF.get(profile.kind, "Other")
+
+
+def _file_name(label: str) -> str:
+    """A connection's label as something Windows accepts as a file name."""
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", label)
+    return " ".join(cleaned.split()).strip(". ")
 
 
 def _category_sort_key(name: str) -> tuple[int, str]:

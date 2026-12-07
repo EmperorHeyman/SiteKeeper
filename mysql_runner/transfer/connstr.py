@@ -19,7 +19,12 @@ import re
 from dataclasses import dataclass
 from urllib.parse import quote as url_quote, unquote, urlsplit
 
-from mysql_runner.storage.models import ConnectionKind, Environment, ServerProfile
+from mysql_runner.storage.models import (
+    ConnectionKind,
+    Environment,
+    ServerProfile,
+    url_without_password,
+)
 
 #: URL schemes understood on the way in.
 SCHEMES = {
@@ -100,7 +105,8 @@ def parse_url(text: str, *, label: str = "") -> ServerProfile:
 def to_url(profile: ServerProfile, *, include_password: bool = False) -> str:
     """Render a profile as a connection string."""
     if profile.kind == ConnectionKind.PHPMYADMIN:
-        return profile.url
+        # Stored as typed, so a pasted user:secret@ is in there too.
+        return profile.url if include_password else url_without_password(profile.url)
     scheme = _KIND_SCHEME.get(profile.kind, "sftp")
     credentials = ""
     if profile.username:
