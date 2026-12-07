@@ -707,7 +707,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
   <a href="#deploys"><span data-l="en">Safe deploys and undo</span><span data-l="cs">Bezpečné nasazení a vrácení zpět</span></a>
   <a href="#compare"><span data-l="en">Comparing both sides</span><span data-l="cs">Porovnání obou stran</span></a>
   <a href="#ignore"><span data-l="en">Deploy-ignore rules</span><span data-l="cs">Pravidla deploy-ignore</span></a>
-  <a href="#sync"><span data-l="en">Watched and synced folders</span><span data-l="cs">Sledované a synchronizované složky</span></a>
+  <a href="#sync"><span data-l="en">Synced folders</span><span data-l="cs">Synchronizované složky</span></a>
   <a href="#git"><span data-l="en">Publishing from git history</span><span data-l="cs">Publikování z historie gitu</span></a>
   <a href="#editor"><span data-l="en">Editors and VS Code</span><span data-l="cs">Editory a VS Code</span></a>
   <a href="#permissions"><span data-l="en">Permissions and symlinks</span><span data-l="cs">Oprávnění a symlinky</span></a>
@@ -1765,7 +1765,7 @@ python main.py</code></pre>
     <li>A pill in the corner is <span class="pill busy">connecting</span> then <span class="pill ok">connected</span>, or <span class="pill prod">not connected</span>.</li>
     <li><strong>"Start here next time"</strong> - right-click any folder in either pane to make it where this connection opens. The two sides are remembered separately.</li>
     <li><strong>Drag and drop, both ways.</strong> Drag rows between panes to copy them, and drop them <em>on a folder</em> to land inside it; the target tints as you hover. Hold a drag near the top or bottom edge and the listing scrolls itself. Local files can also be dragged out to Explorer or an editor, and dropped in from either.</li>
-    <li><strong>Back, Forward and a recent list</strong> per pane, plus mirrored navigation that keeps both sides on matching directories.</li>
+    <li><strong>Back, Forward and a recent list</strong> per pane, plus mirrored navigation that keeps both sides on matching directories (<em>Settings ▸ Behaviour</em>).</li>
     <li><strong>Honest folder dates and sizes</strong> - a folder shows the newest timestamp anywhere below it and its real total size, instead of the server's own meaningless directory mtime. Sorting by <em>Modified</em> asks for that walk, so folders - which stay above files - are ordered by a date worth ordering by.</li>
     <li><strong>Symlinks</strong> are shown in italics with their target, are navigable, and can be retargeted from the context menu. That is how you switch which release is live.</li>
   </ul>
@@ -1782,7 +1782,7 @@ python main.py</code></pre>
     <li>Štítek v rohu ukazuje <span class="pill busy">connecting</span>, pak <span class="pill ok">connected</span>, případně <span class="pill prod">not connected</span>.</li>
     <li><strong>"Start here next time"</strong> - klikněte pravým tlačítkem na libovolnou složku v kterémkoli panelu a toto připojení se bude příště otevírat v ní. Každá strana se pamatuje zvlášť.</li>
     <li><strong>Přetahování oběma směry.</strong> Přetažením řádků mezi panely je zkopírujete, a když je pustíte <em>na složku</em>, skončí uvnitř ní; cíl se při najetí podbarví. Když při tažení podržíte kurzor u horního nebo dolního okraje, výpis se sám posouvá. Místní soubory můžete také přetáhnout ven do Průzkumníka nebo do editoru a z obou je můžete přetáhnout i dovnitř.</li>
-    <li><strong>Tlačítka Back a Forward a seznam nedávných složek</strong> v každém panelu a k tomu zrcadlená navigace, která drží obě strany v odpovídajících adresářích.</li>
+    <li><strong>Tlačítka Back a Forward a seznam nedávných složek</strong> v každém panelu a k tomu zrcadlená navigace, která drží obě strany v odpovídajících adresářích (<em>Settings ▸ Behaviour</em>).</li>
     <li><strong>Poctivá data a velikosti složek</strong> - složka ukazuje nejnovější časové razítko ze všeho, co je pod ní, a svou skutečnou celkovou velikost, místo bezvýznamného mtime adresáře, které hlásí server. Řazení podle <em>Modified</em> si tento průchod vyžádá, takže složky - které zůstávají nad soubory - se řadí podle data, podle kterého má smysl řadit.</li>
     <li><strong>Symbolické odkazy (symlinky)</strong> se zobrazují kurzívou i se svým cílem, dá se do nich vstoupit a z kontextové nabídky jim lze cíl změnit. Právě tak se přepíná, které vydání běží naostro.</li>
   </ul>
@@ -1804,7 +1804,7 @@ python main.py</code></pre>
   <ul>
     <li>Ask for more connections than the server allows and Sitekeeper finds the ceiling and settles there, instead of failing the transfers into it.</li>
     <li>Browsing keeps its own connection, so a running queue never blocks the panes.</li>
-    <li>Pause and resume mid-file, cancel one item or all of them, drag rows into the order you want, or push one to the front. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd> shows and hides it.</li>
+    <li>Pause and resume mid-file, cancel one item or all of them, drag rows into the order you want, or push one to the front. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd> shows and hides it. It opens by itself when a transfer starts and folds away a few seconds after one that went through cleanly - unless you opened or closed it yourself. Uploads from saves in a synced folder only open it when one fails.</li>
   </ul>
 </div>
 <div data-l="cs" lang="cs">
@@ -1821,7 +1821,7 @@ python main.py</code></pre>
   <ul>
     <li>Když nastavíte víc připojení, než server dovolí, Sitekeeper najde jeho strop a zůstane na něm, místo aby přenosy, které na strop narazí, nechal selhat.</li>
     <li>Procházení má vlastní připojení, takže běžící fronta nikdy neblokuje panely.</li>
-    <li>Přenos můžete pozastavit a obnovit i uprostřed souboru, zrušit jednu položku nebo všechny, přetažením řádků určit pořadí nebo jednu položku posunout na začátek. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd> frontu zobrazí a skryje.</li>
+    <li>Přenos můžete pozastavit a obnovit i uprostřed souboru, zrušit jednu položku nebo všechny, přetažením řádků určit pořadí nebo jednu položku posunout na začátek. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd> frontu zobrazí a skryje. Když přenos začne, otevře se sama, a pár sekund po přenosu, který proběhl bez chyby, se zase schová - pokud jste ji sami neotevřeli nebo nezavřeli. Nahrávání při uložení v synchronizované složce ji otevře, jen když něco selže.</li>
   </ul>
 </div>
 </section>
@@ -1947,19 +1947,14 @@ python main.py</code></pre>
 
 <section id="sync">
 <div data-l="en">
-  <h2>Watched and synced folders</h2>
+  <h2>Synced folders</h2>
 
-  <h3>Watch a folder</h3>
   <p>
-    The tab notices files as your editor saves them and can upload each one
-    straight away. A file is only sent once its size and timestamp have settled,
-    so a half-written save never goes up.
-  </p>
-
-  <h3>Synced folders</h3>
-  <p>
-    Right-click a local folder ▸ <em>Sync folder</em> and pick when it should
-    reconcile itself:
+    Right-click a local folder ▸ <em>Sync folder ▸ Keep in sync</em> (or
+    <em>Sync ▾ ▸ Keep in sync</em> above the panes) and pick when it should
+    reconcile itself. <em>On git commit</em> is offered inside a git repository.
+    A file is only sent once its size and timestamp have settled, so a
+    half-written save never goes up.
   </p>
   <div class="table-wrap">
     <table>
@@ -2051,7 +2046,8 @@ python main.py</code></pre>
   <p>
     Rules are remembered per connection and armed again next time you open the
     tab. Synced folders are marked <code>⟳</code> in the pane, and
-    <em>Synced folders…</em> lists everything with its trigger.
+    <em>Sync ▾ ▸ Synced folders ▸ Manage synced folders…</em> lists everything
+    with its trigger.
     <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> syncs the folder you are
     looking at once, without arming it.
   </p>
@@ -2091,19 +2087,14 @@ python main.py</code></pre>
   </p>
 </div>
 <div data-l="cs" lang="cs">
-  <h2>Sledované a synchronizované složky</h2>
+  <h2>Synchronizované složky</h2>
 
-  <h3>Sledování složky</h3>
   <p>
-    Karta zaznamená soubory ve chvíli, kdy je editor ukládá, a každý z nich
-    může hned nahrát. Soubor se odešle, až když se ustálí jeho velikost
+    Klikněte pravým tlačítkem na místní složku ▸ <em>Sync folder ▸ Keep in
+    sync</em> (nebo <em>Sync ▾ ▸ Keep in sync</em> nad panely) a zvolte, kdy se
+    má se serverem srovnat. <em>On git commit</em> se nabízí uvnitř
+    repozitáře gitu. Soubor se odešle, až když se ustálí jeho velikost
     a časové razítko, takže napůl uložený soubor se nikdy nenahraje.
-  </p>
-
-  <h3>Synchronizované složky</h3>
-  <p>
-    Klikněte pravým tlačítkem na místní složku ▸ <em>Sync folder</em> a zvolte,
-    kdy se má se serverem srovnat:
   </p>
   <div class="table-wrap">
     <table>
@@ -2195,8 +2186,8 @@ python main.py</code></pre>
   <p>
     Pravidla se pamatují pro každé připojení zvlášť a při dalším otevření karty
     se znovu aktivují. Synchronizované složky jsou v panelu označené
-    <code>⟳</code> a <em>Synced folders…</em> vypíše všechny i s jejich
-    spouštěčem.
+    <code>⟳</code> a <em>Sync ▾ ▸ Synced folders ▸ Manage synced folders…</em>
+    vypíše všechny i s jejich spouštěčem.
     <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> jednorázově synchronizuje
     složku, kterou právě prohlížíte, a pravidlo pro ni přitom neaktivuje.
   </p>
@@ -2495,7 +2486,7 @@ python main.py</code></pre>
     out by the tab that already holds that connection, over a loopback socket:
   </p>
   <ul>
-    <li><strong>Uploads and downloads</strong> become transfer-queue rows - cancellable, rate-limited, and undoable with <em>Undo replace</em>.</li>
+    <li><strong>Uploads and downloads</strong> become transfer-queue rows - cancellable, rate-limited, and undoable from <em>History ▾</em>.</li>
     <li><strong>Deletes</strong> go through the tab that owns the shadow-backup journal, so they can be restored from <em>History</em>.</li>
     <li><strong>Queries</strong> run in the SQL console open on that connection, statement and output landing in the transcript, marked as Claude's.</li>
     <li><strong>Commands</strong> run on the connection that tab already has open, so nothing logs in a second time and what Claude ran joins the history you recall with <kbd>↑</kbd>.</li>
@@ -2538,7 +2529,7 @@ python main.py</code></pre>
     socket ta karta, která už toto připojení drží:
   </p>
   <ul>
-    <li><strong>Nahrávání a stahování</strong> se zařadí jako řádky do fronty přenosů - lze je zrušit, mají omezenou rychlost a dají se vrátit pomocí <em>Undo replace</em>.</li>
+    <li><strong>Nahrávání a stahování</strong> se zařadí jako řádky do fronty přenosů - lze je zrušit, mají omezenou rychlost a dají se vrátit z nabídky <em>History ▾</em>.</li>
     <li><strong>Mazání</strong> jde přes kartu, která vede žurnál stínových záloh, takže smazané soubory lze obnovit z <em>History</em>.</li>
     <li><strong>Dotazy</strong> běží v SQL konzoli otevřené na tomto připojení; příkaz i výstup se objeví v záznamu konzole s označením, že pocházejí od Claude.</li>
     <li><strong>Příkazy</strong> běží na připojení, které má karta už otevřené, takže se nic nepřihlašuje podruhé a to, co Claude spustil, se přidá do historie, kterou vyvoláte klávesou <kbd>↑</kbd>.</li>
@@ -2560,7 +2551,8 @@ python main.py</code></pre>
   <ul>
     <li>A random Data Encryption Key protects every credential. Nothing is ever written to disk in plaintext.</li>
     <li>The key lives in memory only while the app runs, and is wiped on <strong>Lock</strong> or idle auto-lock - 15 minutes by default, configurable. Auto-lock is off when there is no master password, since re-unlocking would be instant.</li>
-    <li>Exported <code>.mrx</code> files are encrypted with a passphrase you choose. Keep that passphrase safe; there is no way back without it.</li>
+    <li><strong>Export</strong> (<em>File ▸ Export connections…</em>, or right-click a connection or a group ▸ <em>Export…</em>) lets you tick which connections go into the file; jump hosts they need come along. With <em>Include passwords</em> ticked the <code>.mrx</code> file is encrypted with a passphrase you choose - keep it safe, there is no way back without it. Unticked, the file is plain text with no passwords, key file paths or local folders in it: the one to give a colleague, who adds the password on their side.</li>
+    <li><strong>Copy connection link</strong> on a connection's right-click menu copies <code>sftp://user@host/path</code> without the password; <em>File ▸ Add from a connection string…</em> turns it back into a connection.</li>
   </ul>
 </div>
 <div data-l="cs" lang="cs">
@@ -2568,7 +2560,8 @@ python main.py</code></pre>
   <ul>
     <li>Každý přihlašovací údaj chrání náhodný datový šifrovací klíč (Data Encryption Key). Na disk se nikdy nic nezapisuje v otevřeném textu.</li>
     <li>Klíč je v paměti jen po dobu běhu aplikace a vymaže se při zamknutí přes <strong>Lock</strong> nebo při automatickém zamknutí po nečinnosti - ve výchozím stavu po 15 minutách, dobu lze nastavit. Bez hlavního hesla je automatické zamknutí vypnuté, protože opětovné odemčení by bylo okamžité.</li>
-    <li>Exportované soubory <code>.mrx</code> jsou šifrované heslovou frází, kterou si zvolíte. Tuto frázi dobře uschovejte; bez ní není cesty zpět.</li>
+    <li><strong>Export</strong> (<em>File ▸ Export connections…</em>, nebo pravým tlačítkem na připojení či skupinu ▸ <em>Export…</em>) vám nechá zaškrtnout, která připojení do souboru půjdou; jump hosty, které potřebují, se přidají samy. Se zaškrtnutým <em>Include passwords</em> je soubor <code>.mrx</code> šifrovaný heslovou frází, kterou si zvolíte - dobře ji uschovejte, bez ní není cesty zpět. Bez zaškrtnutí je soubor prostý text bez hesel, cest ke klíčům a místních složek: ten, který dáte kolegovi, a on si heslo doplní sám.</li>
+    <li><strong>Copy connection link</strong> v kontextové nabídce připojení zkopíruje <code>sftp://uživatel@server/cesta</code> bez hesla; <em>File ▸ Add from a connection string…</em> z něj zase udělá připojení.</li>
   </ul>
 </div>
 </section>
