@@ -2035,10 +2035,11 @@ class FileManagerTab(QWidget):
 
     def apply_settings(self, settings: Settings) -> None:
         """Take new preferences without reconnecting."""
-        mirror_was = self._settings.mirror_navigation
         self._settings = settings
-        if settings.mirror_navigation != mirror_was:
-            self._anchor_mirror(settings.mirror_navigation)
+        # Unconditionally: the window edits the very object this tab holds,
+        # so "did it change?" cannot be asked here. Re-anchoring on the pair
+        # on screen is what turning it on should do, and harmless otherwise.
+        self._anchor_mirror(settings.mirror_navigation)
         self._queue_panel.set_workers(settings.transfer_workers)
         self._options_changed.emit(self._pool_options())
 
