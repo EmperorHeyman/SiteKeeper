@@ -1986,7 +1986,7 @@ python main.py</code></pre>
     <table>
       <thead><tr><th>The server is at…</th><th>What happens</th></tr></thead>
       <tbody>
-        <tr><td>Nothing yet</td><td>The whole folder is compared with the server, under the lock, and the difference goes up; the file is written once everything has arrived. Files only the server has (uploads, caches) can be kept, and the commit is recorded all the same. Uncommitted changes in the folder go up but are not recorded, and the log says why.</td></tr>
+        <tr><td>Nothing yet</td><td>The server is trusted to hold everything up to the commit your copy was at before this one: only this commit's files go up, nothing is listed or compared, and the commit is recorded once everything has arrived, so every later deploy follows the marker. Commits the server never got from before this one stay unsent until a file in them changes again. To bring a server in line first, press <strong>Deploy</strong> in <em>Deploy status…</em>: it lists the server's files - their sizes, nothing is downloaded - and matches them against your recent commits. The commit whose files they are is taken as the one the server is at: only what came after it goes up, together with any file whose copy on the server is not the local one. If no recent commit matches, or only the oldest one it looked at, nothing is sent and you choose: <strong>Compare everything</strong> (reads every file on the server) or, where Sitekeeper knows it, assume the server is at your previous HEAD. A folder with uncommitted changes is not recorded, and the log says why.</td></tr>
         <tr><td>Your exact commit</td><td>Nothing is sent: "already live - deployed by A at 14:05". This is what happens when you pull a commit somebody else already deployed.</td></tr>
         <tr><td>An older commit that yours includes</td><td>Everything since <em>that</em> commit goes up, not only your last one - so commits made while Sitekeeper was closed are caught up too.</td></tr>
         <tr><td>A commit yours does not include</td><td>Not deployed. You are behind, on another branch, or have not pulled: deploying would put older files back over a colleague's work. The strip says so and offers <strong>Deploy anyway…</strong>, which asks once more before replacing what is live.</td></tr>
@@ -2028,7 +2028,7 @@ python main.py</code></pre>
       <tbody>
         <tr><td>Up to date</td><td>The server is at your HEAD, or nothing under the folder changed since its commit.</td></tr>
         <tr><td><em>N</em> commits not deployed</td><td>The server is at an older commit that yours includes. The commits that touched the folder are listed, newest first, and <strong>Deploy <em>N</em> commits</strong> sends them.</td></tr>
-        <tr><td>No record</td><td>The server has no marker yet. <strong>Deploy</strong> compares the whole folder once and records your HEAD.</td></tr>
+        <tr><td>No record</td><td>The server has no marker yet. <strong>Deploy</strong> works out which commit it holds from the sizes of its files, sends what came after, and records your HEAD. (A commit pushed to such a folder trusts the server to hold everything before it, and records itself.)</td></tr>
         <tr><td>A deploy is running</td><td>Someone holds the lock. One that has gone quiet, or was taken from this computer, offers <strong>Break the lock and deploy</strong>, which asks first.</td></tr>
         <tr><td>Anything in red</td><td>Deploying would roll the server back (pull first), or the server or git could not be asked; the line says which.</td></tr>
       </tbody>
@@ -2130,7 +2130,7 @@ python main.py</code></pre>
     <table>
       <thead><tr><th>Server je na…</th><th>Co se stane</th></tr></thead>
       <tbody>
-        <tr><td>Zatím ničem</td><td>Celá složka se pod zámkem porovná se serverem a nahraje se rozdíl; soubor se zapíše, až dorazí všechno. Soubory, které má jen server (nahrané obrázky, cache), můžou zůstat a commit se zaznamená i tak. Necommitnuté změny ve složce se nahrají, ale nezaznamenají, a záznam řekne proč.</td></tr>
+        <tr><td>Zatím ničem</td><td>Server se bere tak, že má vše až po commit, na kterém vaše kopie byla před tímto: nahrají se jen soubory tohoto commitu, nic se nevypisuje ani neporovnává a commit se zaznamená, až vše dorazí, takže každé další nasazení se řídí značkou. Commity, které server nikdy nedostal a jsou starší než tento, zůstanou neposlané, dokud se některý jejich soubor znovu nezmění. Chcete-li server nejdřív srovnat, stiskněte <strong>Deploy</strong> v <em>Deploy status…</em>: vypíše soubory na serveru - jejich velikosti, nic se nestahuje - a porovná je s vašimi posledními commity. Commit, jehož soubory to jsou, se bere jako ten, na kterém server je: nahraje se jen to, co přišlo po něm, spolu se soubory, jejichž kopie na serveru není ta místní. Pokud nesedí žádný z posledních commitů, nebo jen nejstarší, který prohlédl, nic se neodešle a vy vyberete: <strong>Porovnat všechno</strong> (přečte každý soubor na serveru), nebo - kde ho Sitekeeper zná - předpokládat, že server je na vašem předchozím HEAD. Složka s necommitnutými změnami se nezaznamená a log řekne proč.</td></tr>
         <tr><td>Přesně vašem commitu</td><td>Nic se neposílá: „already live - deployed by A at 14:05“. Tohle nastane, když si stáhnete commit, který už někdo nasadil.</td></tr>
         <tr><td>Starším commitu, který ten váš obsahuje</td><td>Nahraje se všechno od <em>toho</em> commitu, ne jen váš poslední - takže se doženou i commity udělané, když byl Sitekeeper zavřený.</td></tr>
         <tr><td>Commitu, který ten váš neobsahuje</td><td>Nenasadí se. Jste pozadu, na jiné větvi nebo jste nestáhli změny: nasazení by přes práci kolegy vrátilo starší soubory. Lišta to řekne a nabídne <strong>Deploy anyway…</strong>, které se ještě jednou zeptá, než nahradí to, co je naostro.</td></tr>
@@ -2172,7 +2172,7 @@ python main.py</code></pre>
       <tbody>
         <tr><td>Up to date</td><td>Server je na vašem HEAD, nebo se od jeho commitu ve složce nic nezměnilo.</td></tr>
         <tr><td><em>N</em> commits not deployed</td><td>Server je na starším commitu, který ten váš obsahuje. Commity, které se složky týkaly, jsou vypsané od nejnovějšího a <strong>Deploy <em>N</em> commits</strong> je pošle.</td></tr>
-        <tr><td>No record</td><td>Server zatím nemá značku. <strong>Deploy</strong> jednou porovná celou složku a zaznamená váš HEAD.</td></tr>
+        <tr><td>No record</td><td>Server zatím nemá značku. <strong>Deploy</strong> z velikostí jeho souborů zjistí, který commit má, pošle, co přišlo potom, a zaznamená váš HEAD. (Commit poslaný do takové složky bere server tak, že má vše před ním, a zaznamená se sám.)</td></tr>
         <tr><td>A deploy is running</td><td>Někdo drží zámek. Zámek, který utichl nebo byl vzat z tohoto počítače, nabídne <strong>Break the lock and deploy</strong>, které se nejdřív zeptá.</td></tr>
         <tr><td>Cokoli červeně</td><td>Nasazení by na serveru vrátilo starší verzi (nejdřív stáhněte změny), nebo se nepodařilo zeptat serveru či gitu; řádek řekne, co z toho.</td></tr>
       </tbody>

@@ -25,6 +25,7 @@ from gitrepo import Repo
 from mysql_runner.storage.models import ConnectionKind, ServerProfile
 from mysql_runner.transfer import deploymarker as dm
 from mysql_runner.transfer import deploystatus as ds
+from mysql_runner.transfer.hashing import FileInfo, TreeSnapshot
 from mysql_runner.transfer.pool import JobState
 from mysql_runner.transfer.syncrules import SyncMode, SyncRule
 from mysql_runner.ui import file_manager_tab as fmt
@@ -84,9 +85,42 @@ class Report:
     def to_upload(self): return list(self._rels)
     def paths(self, status): return []
 
+class SizeReport:
+    """What a scan that reads sizes only gives: both sides as real snapshots."""
+    compared_by = "size"
+    statuses = {}
+    def __init__(self):
+        self.local = TreeSnapshot(root=repo.abs("site"))
+        self.remote = TreeSnapshot(root="/site")
+        base = repo.abs("site")
+        for here, _dirs, names in os.walk(base):
+            for name in names:
+                full = os.path.join(here, name)
+                rel = os.path.relpath(full, base).replace(os.sep, "/")
+                self.local.files[rel] = FileInfo(rel=rel, size=os.path.getsize(full))
+        for path, data in fs.files.items():
+            if path.startswith("/site/") and "/.sitekeeper-" not in path:
+                rel = path[len("/site/"):]
+                self.remote.files[rel] = FileInfo(rel=rel, size=len(data))
+
+# What a first deploy does about not knowing what the server holds. The older
+# scenarios are about the whole-folder comparison, so they ask for it; the
+# scenarios from L on leave it to the tab, which reads sizes and guesses.
+FIRST = {"mode": "compare"}
+_begin = tab._begin_deploy
+def _begin_with_mode(deploy):
+    deploy.first_mode = FIRST["mode"]
+    _begin(deploy)
+tab._begin_deploy = _begin_with_mode
+
 scan_mode = {"mode": "ok", "files": ["a.php", "b.php"]}
+hash_flags = []
 def on_scan(local, remote, hashes, ignores, rule_id, recursive):
+    hash_flags.append(hashes)
     def deliver():
+        if not hashes:
+            tab._on_sync_scan({"rule_id": rule_id, "report": SizeReport()})
+            return
         mode = scan_mode["mode"]
         if mode == "fail":
             tab._on_sync_scan({"rule_id": rule_id, "error": "boom"})
@@ -260,6 +294,83 @@ try:
     check("F: a new commit shows up as not deployed", pump(lambda: "1 commit not deployed" in texts()), texts())
     check("F: Sync button counts it", "1 to deploy" in tab._sync_btn.text(), tab._sync_btn.text())
     window.close()
+
+    # L. no marker, nothing said about how to go on: the server's file sizes say
+    #    which commit it holds, and only what came after goes up - nothing is read
+    FIRST["mode"] = ""
+    import subprocess
+    def blob(rev, rel):
+        return subprocess.run(["git", "-C", repo.path, "show", f"{rev}:site/{rel}"],
+                              capture_output=True).stdout
+    def put_tree(rev):
+        listing = subprocess.run(["git", "-C", repo.path, "ls-tree", "-r", "--name-only", rev, "site/"],
+                                 capture_output=True, text=True).stdout.split()
+        for name in listing:
+            fs.files["/site/" + name[len("site/"):]] = blob(rev, name[len("site/"):])
+    repo.commit({"site/l.php": "l"}, "l1")
+    held = repo.head()
+    repo.commit({"site/l.php": "ll", "site/m.php": "m"}, "l2")
+    reset(); put_tree(held); hash_flags.clear(); pool.submitted.clear()
+    check("L: deploy finished", run_deploy())
+    names = sorted(os.path.basename(j.local) for j in pool.submitted if hasattr(j, "local"))
+    check("L: only what came after the commit the server holds went up", names == ["l.php", "m.php"], str(names))
+    check("L: the scan read sizes, not content", hash_flags == [False], str(hash_flags))
+    check("L: marker at HEAD", marker() is not None and marker().commit == repo.head())
+    check("L: the marker says how its commit was found", marker() is not None and "by size" in marker().note,
+          marker().note if marker() else "")
+    check("L: lock released", not lock())
+
+    # L2. the server already holds HEAD: nothing to send, and the marker is written
+    reset(); put_tree(repo.head()); pool.submitted.clear()
+    check("L2: deploy finished", run_deploy())
+    check("L2: nothing uploaded", not pool.submitted, str(len(pool.submitted)))
+    check("L2: marker at HEAD", marker() is not None and marker().commit == repo.head())
+    check("L2: lock released", not lock())
+
+    # L3. a file edited on the server outside every commit is put right
+    reset(); put_tree(repo.head()); pool.submitted.clear()
+    fs.files["/site/a.php"] = b"a hot-fix made on the server"
+    check("L3: deploy finished", run_deploy())
+    names = sorted(os.path.basename(j.local) for j in pool.submitted if hasattr(j, "local"))
+    check("L3: the drifted file went up again", names == ["a.php"], str(names))
+    check("L3: marker at HEAD", marker() is not None and marker().commit == repo.head())
+
+    # L4. sizes that match no commit: nothing is sent, the lock is let go, no marker,
+    #     and the user is asked instead of the whole server being read
+    reset(); put_tree(repo.head()); pool.submitted.clear()
+    for path in [p for p in fs.files if p.startswith("/site/")]:
+        fs.files[path] = b"x" * 977
+    check("L4: deploy ended", run_deploy())
+    check("L4: nothing was sent", not pool.submitted, str(len(pool.submitted)))
+    check("L4: no marker", marker() is None)
+    check("L4: lock released", not lock())
+
+    # M. a commit is pushed to a server that has no marker: the server is trusted to
+    #    hold everything up to the HEAD before it, so only that commit goes up -
+    #    nothing is scanned, nothing is read, and the commit is recorded
+    reset(); pool.submitted.clear(); hash_flags.clear(); scans.clear()
+    repo.commit({"site/m1.php": "m1"}, "m1")
+    before = repo.head()
+    put_tree(before)
+    pushed = repo.commit({"site/m1.php": "m1 changed", "site/m2.php": "m2"}, "m2")
+    tab._begin_deploy(fmt._Deploy(rule_id=rule.id, repo=repo.path, old=before, new=pushed))
+    check("M: push finished", pump(lambda: not tab._deploys and not tab._deploy_waiting))
+    names = sorted(os.path.basename(j.local) for j in pool.submitted if hasattr(j, "local"))
+    check("M: only that commit's files went up", names == ["m1.php", "m2.php"], str(names))
+    check("M: the folder was not scanned at all", not hash_flags and not scans, f"{hash_flags} {len(scans)}")
+    check("M: marker at the pushed commit", marker() is not None and marker().commit == pushed)
+    check("M: the marker says the server was trusted",
+          marker() is not None and "taken to be at" in marker().note, marker().note if marker() else "")
+    check("M: lock released", not lock())
+
+    # M2. the same commit pushed when the previous HEAD is not known (Deploy status
+    #     has none): the sizes are read, as in L
+    reset(); pool.submitted.clear(); hash_flags.clear()
+    put_tree(before)
+    tab._begin_deploy(fmt._Deploy(rule_id=rule.id, repo=repo.path, old="", new=pushed))
+    check("M2: finished", pump(lambda: not tab._deploys and not tab._deploy_waiting))
+    check("M2: sizes were read, no content", hash_flags == [False], str(hash_flags))
+    check("M2: marker at the pushed commit", marker() is not None and marker().commit == pushed)
 except Exception:
     traceback.print_exc()
     FAILS.append("exception")

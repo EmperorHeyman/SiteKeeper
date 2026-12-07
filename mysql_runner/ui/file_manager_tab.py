@@ -68,7 +68,7 @@ from mysql_runner.storage.models import (
     ServerProfile,
 )
 from mysql_runner.storage.settings import Settings
-from mysql_runner.transfer import deploymarker, deploystatus, editors
+from mysql_runner.transfer import deploymarker, deploystatus, deployguess, editors
 from mysql_runner.transfer import permissions as perm
 from mysql_runner.transfer.base import (
     Capability,
@@ -1394,6 +1394,21 @@ class _Deploy:
     #: A heartbeat found the lock taken from this deploy (see
     #: FileManagerTab._on_deploy_lock_refreshed).
     lock_lost: bool = False
+    #: What a deploy to a server with no marker does about not knowing what it
+    #: holds. "" trusts it: the server is taken to have everything up to
+    #: ``old``, the HEAD this copy was at before the commit, and only the
+    #: commit goes up. With no ``old`` (the Deploy status window) it reads the
+    #: server's file sizes - a listing, no downloads - and works out which
+    #: commit those are the files of. "compare" reads every file; "assume" is
+    #: the trust above, asked for.
+    first_mode: str = ""
+    #: The server's file sizes are being read, to guess its commit.
+    guessing: bool = False
+    #: The commit those sizes were matched to (a full sha), once they were.
+    guessed: str = ""
+    #: The commit the server was taken to be at, on trust, because it has no
+    #: marker and this copy knows what it was at before the commit.
+    trusted: str = ""
 
     def again(self, **changes) -> "_Deploy":
         """The same commit, as a new deploy: a retry, or "Deploy anyway".
@@ -1408,6 +1423,7 @@ class _Deploy:
             lock_held=False, how="", uploads=0, removals=[], complete=True,
             outcome=(None, ""), markable=True, unmarked="", compared=False,
             rechecked=False, break_lock=False, break_expect=None, lock_lost=False,
+            guessing=False, guessed="", trusted="",
         )
         return replace(base, **changes)
 
@@ -1498,6 +1514,9 @@ class FileManagerTab(QWidget):
     #: What git says a deploy should send, worked out off the GUI thread:
     #: (token, {"how", "action", "base", "changes", "subject"}).
     _deploy_plan_ready = pyqtSignal(str, object)
+    #: Which commit a server with no marker looks like it is at, worked out off
+    #: the GUI thread: (token, {"guess", "changes", "subject"}).
+    _deploy_guess_ready = pyqtSignal(str, object)
     #: The Deploy status window's reads: to the worker (token, {"root"}), and
     #: back from the thread that worked a folder's answer out (generation,
     #: deploystatus.RuleStatus).
@@ -2175,6 +2194,7 @@ class FileManagerTab(QWidget):
         self._sync_changes.connect(self._on_sync_changes)
         self._sync_commit.connect(self._on_sync_commit)
         self._deploy_plan_ready.connect(self._on_deploy_plan)
+        self._deploy_guess_ready.connect(self._on_deploy_guess)
         self._deploy_status_computed.connect(self._on_deploy_status_computed)
         self._deploy_recheck_ready.connect(self._on_deploy_recheck)
         self._pane_commit.connect(self._on_pane_commit)
@@ -3419,6 +3439,11 @@ class FileManagerTab(QWidget):
         for rule in self._sync_rules():
             self._sync_now(rule)
 
+    def _guessing_deploy(self, rule_id: str) -> bool:
+        """Whether the scan asked for this folder is a deploy reading file sizes."""
+        deploy = self._deploys.get(self._deploy_scans.get(rule_id, ""))
+        return deploy is not None and deploy.guessing
+
     def _sync_now(self, rule: SyncRule | None) -> bool:
         """Ask for a full comparison of one synced folder.
 
@@ -3443,14 +3468,20 @@ class FileManagerTab(QWidget):
         if rule.id in self._sync_running:
             return False
         self._sync_running.add(rule.id)
-        hashes = self._sync_with_hashes()
+        # A deploy that is guessing which commit the server is at wants the
+        # listing only: sizes cost a request per folder, content a download
+        # per file.
+        guessing = self._guessing_deploy(rule.id)
+        hashes = False if guessing else self._sync_with_hashes()
         self._tool_progress.start(f"Syncing {rule.name}…")
         # Say which comparison is about to run, because the two feel completely
         # different: on a server with no shell, hashing reads every remote file
         # and a first sync of a big tree is not quick. Better said up front
         # than diagnosed as a hang.
         how = "by content"
-        if hashes and Capability.EXEC not in self._capabilities:
+        if guessing:
+            how = "by file size only (nothing is downloaded)"
+        elif hashes and Capability.EXEC not in self._capabilities:
             how = "by content (reading every file - this server cannot hash)"
         elif not hashes:
             how = "by size and time"
@@ -3795,7 +3826,16 @@ class FileManagerTab(QWidget):
         # Only a folder set to deploy on commit is made to match the server
         # when it has no record. One commit pushed from the offer strip into a
         # folder nothing is syncing stays that commit.
-        compare_first = rule is not None and rule.mode is SyncMode.ON_COMMIT
+        # No marker means nobody has recorded what the server holds. A commit
+        # deploy then trusts that it has everything up to the HEAD this copy
+        # was at before the commit, sends the commit, and records it - which is
+        # what makes the next deploy a plain diff. Only a deploy that does not
+        # know that HEAD (Deploy status) has to find out what the server holds.
+        first_mode = deploy.first_mode
+        trust = first_mode == "assume" or (first_mode == "" and bool(old))
+        compare_first = (
+            rule is not None and rule.mode is SyncMode.ON_COMMIT and not trust
+        )
         # The comparison's own rules: a file they leave out never goes up, so
         # it cannot make what is sent differ from the commit.
         ignores = self._rule_ignores(rule) if rule is not None else None
@@ -3878,8 +3918,13 @@ class FileManagerTab(QWidget):
                     f"there are uncommitted changes in {rule.local}; "
                     "commit or stash them and deploy again"
                 )
+            # No marker, and nothing to trust it up to (no previous HEAD, or git
+            # cannot diff from it): the server's file sizes will say which commit
+            # it is at (see deployguess). The whole folder is read by content only
+            # when asked for, or when they cannot.
+            guess = deploy.how == deploymarker.FIRST and not deploy.first_mode
             gitignored = plan.get("gitignored") or []
-            if gitignored:
+            if gitignored and not guess:
                 # Not a reason to withhold the marker - no commit will ever
                 # hold these, and later deploys leave them be - but the
                 # comparison sends them, so say which.
@@ -3892,7 +3937,7 @@ class FileManagerTab(QWidget):
                     outcome="git ignores these, but this folder's rules do not: "
                     "the comparison sends them if they differ",
                 )
-            self._compare_for_deploy(deploy, rule)
+            self._compare_for_deploy(deploy, rule, guess=guess)
             return
         base = str(plan.get("base") or "")
         if live is not None and base == live.commit and base != deploy.old:
@@ -3900,6 +3945,16 @@ class FileManagerTab(QWidget):
                 deploy.entry,
                 [f"Everything since {live.describe()}"],
                 outcome="what the server had",
+            )
+        elif live is None and base and deploy.how == deploymarker.FIRST:
+            deploy.trusted = base
+            self._activity().add_notes(
+                deploy.entry,
+                [
+                    "The server has no record of a commit, so it is taken to have "
+                    f"everything up to {base[:8]}, the HEAD before this commit."
+                ],
+                outcome="trusting what is on the server",
             )
         self._send_deploy(deploy, rule, changes)
 
@@ -3912,8 +3967,13 @@ class FileManagerTab(QWidget):
             removals = []  # the rule never deletes; the marker still advances
         self._send_targets(deploy, rule, uploads, removals)
 
-    def _compare_for_deploy(self, deploy: _Deploy, rule: SyncRule) -> None:
+    def _compare_for_deploy(
+        self, deploy: _Deploy, rule: SyncRule, *, guess: bool = False
+    ) -> None:
         """Compare the whole folder with the server, under this deploy's lock.
+
+        ``guess`` reads only the server's file sizes, to work out which commit
+        it is at (_guess_deploy_base) instead of comparing content.
 
         Used when there is nothing to diff from: no marker on the server (what
         it holds is unknown - an earlier deploy may have died half way), or git
@@ -3921,7 +3981,8 @@ class FileManagerTab(QWidget):
         _on_sync_scan hands its result back here, where it goes out as the
         tracked batch and the marker is written once it has landed.
         """
-        deploy.compared = True
+        deploy.compared = not guess
+        deploy.guessing = guess
         self._deploy_scans[rule.id] = deploy.token
         if rule.id in self._sync_running:
             # A comparison of this folder is already running - a plain sync,
@@ -3935,13 +3996,132 @@ class FileManagerTab(QWidget):
             )
             return
         self._activity().set_outcome(
-            deploy.entry, "comparing the whole folder with the server…"
+            deploy.entry,
+            "reading the file sizes on the server…"
+            if guess
+            else "comparing the whole folder with the server…",
         )
         if not self._sync_now(rule):
             self._deploy_scans.pop(rule.id, None)
             self._finish_deploy(
                 deploy, "could not start the comparison", kind="failed"
             )
+
+    def _guess_deploy_base(self, deploy: _Deploy, rule: SyncRule, report) -> None:
+        """The server's file sizes are in: which commit do they say it is at?"""
+        remote, local = report.remote, report.local
+        problems = []
+        if getattr(remote, "truncated", False) or getattr(local, "truncated", False):
+            problems.append("the folder has more files than one listing reads")
+        if getattr(remote, "errors", None):
+            problems.append(f"{len(remote.errors)} path(s) on the server could not be read")
+        if any(info.size is None for info in remote.files.values()):
+            problems.append("the server does not say how big its files are")
+        if problems:
+            self._deploy_guess_failed(deploy, rule, "; ".join(problems))
+            return
+        server = {rel: info.size for rel, info in remote.files.items()}
+        local_sizes = {rel: info.size for rel, info in local.files.items()}
+        ignores = self._rule_ignores(rule)
+        repo, folder, new, token = deploy.repo, rule.local, deploy.new, deploy.token
+        recursive = rule.recursive
+        self._activity().set_outcome(
+            deploy.entry, "matching the server's files to your recent commits…"
+        )
+        beat = self._note_deploy_progress  # git on a network drive is slow, not stuck
+
+        def work() -> None:
+            payload: dict = {}
+            try:
+                guess = deployguess.guess_base(
+                    repo, folder, new, server, local_sizes, ignores,
+                    recursive=recursive, on_progress=beat,
+                )
+                payload["guess"] = guess
+                if guess.found:
+                    payload["changes"] = commit_changes(repo, guess.base, new)
+                    payload["subject"] = commit_subject(repo, guess.base) or ""
+            except Exception as exc:  # a lock is held: whatever happens must answer
+                payload["guess"] = deployguess.Guess(
+                    deployguess.NO_GIT, why=str(exc) or exc.__class__.__name__
+                )
+            self._deploy_guess_ready.emit(token, payload)
+
+        threading.Thread(target=work, name="deploy-guess", daemon=True).start()
+
+    def _on_deploy_guess(self, token: str, payload: object) -> None:
+        """Which commit the server looks like it is at: send what came after."""
+        deploy = self._deploys.get(token)
+        if deploy is None or not isinstance(payload, dict):
+            return
+        rule = self._rule(deploy.rule_id)
+        if rule is None or self._closing:
+            self._finish_deploy(deploy, "the folder is no longer synced", kind="cancelled")
+            return
+        guess = payload.get("guess")
+        if not isinstance(guess, deployguess.Guess) or not guess.found:
+            self._deploy_guess_failed(
+                deploy, rule, getattr(guess, "why", "") or "git gave no answer"
+            )
+            return
+        changes = payload.get("changes")
+        if not isinstance(changes, list):
+            self._deploy_guess_failed(
+                deploy, rule, "git could not list what changed since that commit"
+            )
+            return
+        deploy.guessed = guess.base
+        known = {path for _status, path in changes}
+        extra = [("M", path) for path in guess.drift if path not in known]
+        said = f"{guess.base[:8]} {payload.get('subject') or ''}".strip()
+        lines = [
+            f"The server has no record, but its files are those of {said}.",
+            f"Matched by the size of {guess.compared} file(s) that differ between "
+            f"your last {guess.window} commits; nothing was downloaded.",
+        ]
+        if extra:
+            lines.append(
+                f"{len(extra)} more file(s) here are not what the server has, "
+                "and are sent too."
+            )
+        self._activity().add_notes(
+            deploy.entry, lines,
+            outcome=f"the server looks like it is at {guess.base[:8]}",
+        )
+        self._send_deploy(deploy, rule, list(changes) + extra)
+
+    def _deploy_guess_failed(self, deploy: _Deploy, rule: SyncRule, why: str) -> None:
+        """The sizes could not say which commit: nothing is sent, and the user chooses.
+
+        Reading every file is what a first deploy used to do unasked, and what
+        no one should wait for without being told - so it is an answer, not
+        the fallback.
+        """
+        self._finish_deploy(
+            deploy,
+            f"nothing sent - could not tell which commit the server is at ({why})",
+            kind="failed",
+        )
+        actions = [
+            (
+                "Compare everything (reads every file)",
+                lambda d=deploy: self._begin_deploy(d.again(first_mode="compare")),
+            )
+        ]
+        if deploy.old and deploy.old != deploy.new:
+            actions.append(
+                (
+                    f"Assume it is at {deploy.old[:8]}",
+                    lambda d=deploy: self._begin_deploy(d.again(first_mode="assume")),
+                )
+            )
+        self._notice.show_notice(
+            f"{rule.name}: commit {deploy.new[:8]} was not deployed - Sitekeeper "
+            f"could not tell which commit {deploy.remote} has: {why}. Nothing "
+            "was sent.",
+            actions,
+        )
+        self._set_status(f"{rule.name}: not deployed - the server's commit is unknown.")
 
     def _report_targets(self, rule: SyncRule, report) -> tuple[list[str], list[str]]:
         """(local files to upload, remote paths to remove) from a comparison."""
@@ -3974,6 +4154,10 @@ class FileManagerTab(QWidget):
         if report is None:
             self._finish_deploy(deploy, "the comparison returned nothing", kind="failed")
             return
+        if deploy.guessing:
+            deploy.guessing = False
+            self._guess_deploy_base(deploy, rule, report)
+            return
         gaps = deploystatus.comparison_gaps(report)
         if gaps:
             self._withhold_marker(deploy, gaps)
@@ -3992,13 +4176,14 @@ class FileManagerTab(QWidget):
         ignores = self._rule_ignores(rule)
         log = self._activity()
         entry = deploy.entry
+        looked = deploy.compared or bool(deploy.guessed)
         if not uploads and not removals:
-            if deploy.compared and deploy.lock_held:
+            if looked and deploy.lock_held:
                 # Said once the server has answered (_on_deploy_finished):
                 # the last look at git before marking can still withhold the
                 # marker, and the log must not claim otherwise.
                 outcome = None
-            elif deploy.compared:
+            elif looked:
                 outcome = "already in step with the server"
             else:
                 outcome = "nothing in the commit touches this folder"
@@ -4007,7 +4192,7 @@ class FileManagerTab(QWidget):
                 f"{rule.name}: "
                 + (
                     f"already in step with {rule.remote}."
-                    if deploy.compared
+                    if looked
                     else "the commit changed nothing under this folder."
                 )
             )
@@ -4124,8 +4309,8 @@ class FileManagerTab(QWidget):
         that holds the lock - an ungated deploy never claims a commit.
         """
         if (
-            mark and deploy.compared and deploy.lock_held and deploy.markable
-            and not deploy.rechecked
+            mark and (deploy.compared or deploy.guessed) and deploy.lock_held
+            and deploy.markable and not deploy.rechecked
         ):
             self._recheck_then_finish(deploy, outcome, kind, removals)
             return
@@ -4138,6 +4323,13 @@ class FileManagerTab(QWidget):
                 by=deploymarker.who(),
                 at=deploymarker.now_iso(),
                 app=f"Sitekeeper {__version__}",
+                note=(
+                    f"first deploy: the server's files matched {deploy.guessed[:8]} by size"
+                    if deploy.guessed
+                    else f"first deploy: the server was taken to be at {deploy.trusted[:8]}"
+                    if deploy.trusted
+                    else ""
+                ),
             )
         removals = list(removals or [])
         if not (deploy.lock_held or removals or marker is not None):
@@ -4251,7 +4443,7 @@ class FileManagerTab(QWidget):
             short = deploy.new[:8]
             if deploy.uploads:
                 sent = f"all {deploy.uploads} uploaded"
-            elif deploy.compared and not deploy.removals:
+            elif (deploy.compared or deploy.guessed) and not deploy.removals:
                 sent = "already in step with the server"
             else:
                 sent = "deployed"
@@ -5264,7 +5456,10 @@ class FileManagerTab(QWidget):
             self._deploy_scans.pop(rule_id, None)
             return True
         self._activity().set_outcome(
-            self._deploys[token].entry, "comparing the whole folder with the server…"
+            self._deploys[token].entry,
+            "reading the file sizes on the server…"
+            if self._deploys[token].guessing
+            else "comparing the whole folder with the server…",
         )
         if not self._sync_now(self._rule(rule_id)):
             self._fail_deploy_scan(rule_id, "could not start the comparison")

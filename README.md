@@ -170,7 +170,12 @@ launch - see [Upgrading from MySQL Runner](#upgrading-from-mysql-runner).</sub>
     changed". The server keeps a `.sitekeeper-deployed` marker naming the commit that is
     live, so two people syncing one folder never deploy a commit twice, and a commit that
     does not include what is live - you are behind, or on another branch - is refused rather
-    than rolling a colleague's work back (*Deploy anyway…* overrides it). A short-lived
+    than rolling a colleague's work back (*Deploy anyway…* overrides it). The first deploy
+    into a folder has no marker to go by: it trusts the server to hold everything up to
+    the commit before this one, sends only this commit, and records it - nothing is read
+    from the server. (*Deploy status ▸ Deploy* instead matches the sizes of the server's
+    files against your recent commits to find the one it holds, for a server that may be
+    behind.) A short-lived
     `.sitekeeper-lock` stops two deploys running at once. Rules are remembered per connection and armed again next time you open the tab,
     synced folders are marked ⟳ in the pane, and *Synced folders…* lists everything with its
     trigger. `Ctrl+Shift+S` syncs the folder you are looking at once, without arming it.

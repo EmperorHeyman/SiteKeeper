@@ -58,7 +58,7 @@ def test_first_deploy_runs_the_comparison_under_the_lock(folder):
     rule, deploy = make_rule(folder), make_deploy(lock_held=True)
     stub = plan_stub(deploy, rule)
     stub._on_deploy_plan(deploy.token, plan())
-    stub._compare_for_deploy.assert_called_once_with(deploy, rule)
+    stub._compare_for_deploy.assert_called_once_with(deploy, rule, guess=True)
     stub._finish_deploy.assert_not_called()
     stub._sync_now.assert_not_called()
     assert deploy.markable is True
@@ -70,7 +70,7 @@ def test_dirty_tree_withholds_the_marker_but_still_compares(folder):
     stub._on_deploy_plan(deploy.token, plan(dirty=[" M a.php"]))
     assert deploy.markable is False
     assert "uncommitted" in deploy.unmarked
-    stub._compare_for_deploy.assert_called_once_with(deploy, rule)
+    stub._compare_for_deploy.assert_called_once_with(deploy, rule, guess=True)
 
 
 def test_git_unable_to_say_withholds_the_marker(folder):
@@ -79,7 +79,7 @@ def test_git_unable_to_say_withholds_the_marker(folder):
     stub._on_deploy_plan(deploy.token, plan(dirty=None))
     assert deploy.markable is False
     assert "git could not say" in deploy.unmarked
-    stub._compare_for_deploy.assert_called_once_with(deploy, rule)
+    stub._compare_for_deploy.assert_called_once_with(deploy, rule, guess=True)
 
 
 def test_a_plan_without_the_dirty_answer_withholds_the_marker(folder):
@@ -95,7 +95,9 @@ def test_git_unable_to_list_changes_also_compares_under_the_lock(folder):
     rule, deploy = make_rule(folder), make_deploy(lock_held=True)
     stub = plan_stub(deploy, rule)
     stub._on_deploy_plan(deploy.token, plan(action=dm.DEPLOY, changes=None, base="b" * 40))
-    stub._compare_for_deploy.assert_called_once_with(deploy, rule)
+    # Git cannot diff from the commit that is trusted, so the server's file
+    # sizes say what is missing - never a download of every file.
+    stub._compare_for_deploy.assert_called_once_with(deploy, rule, guess=True)
     stub._send_deploy.assert_not_called()
 
 

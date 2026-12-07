@@ -133,6 +133,9 @@ class DeployMarker:
     by: str = ""
     at: str = ""        # UTC, see now_iso
     app: str = ""
+    #: Free text for whoever reads the file, e.g. that the commit was matched
+    #: from the server's file sizes rather than known (see deployguess).
+    note: str = ""
 
     @property
     def short(self) -> str:
@@ -155,6 +158,8 @@ class DeployMarker:
         ]
         if self.app:
             lines.append(f"app: {self.app}")
+        if self.note:
+            lines.append(f"note: {self.note}")
         return "\n".join(lines) + "\n"
 
     @classmethod
@@ -169,6 +174,7 @@ class DeployMarker:
             by=values.get("by", ""),
             at=values.get("at", ""),
             app=values.get("app", ""),
+            note=values.get("note", ""),
         )
 
 

@@ -9,6 +9,24 @@ All notable changes to Sitekeeper are documented here. This project follows
 ## [1.16.3] - 2026-12-07
 
 ### Changed
+- **A commit deploy trusts a server that has no record.** When a folder's
+  server has no `.sitekeeper-deployed` marker, the commit goes up on the
+  understanding that the server holds everything up to the HEAD your copy was
+  at before it: only that commit's files are sent, nothing is listed or
+  compared, and the commit is recorded - so every deploy after it follows the
+  marker. This replaces 1.16.2's "A first deploy compares the whole folder",
+  which read every file on the server (on a server with no shell, a download
+  of the whole site). The catch is that commits the server never got, from
+  before this one, are not sent until a file in them changes again. To bring a
+  server in line first, press *Deploy* in *Sync ▾ ▸ Deploy status…*: with no
+  previous HEAD to trust, it lists the server's files (their sizes; nothing is
+  downloaded), finds the commit whose files they are, sends what came after it
+  and any file whose copy on the server is not the local one, and records it.
+  When two commits look alike from the server's side the older is taken, so a
+  file is sent again rather than skipped. If the sizes match no recent commit,
+  or only the oldest one looked at, nothing is sent and Sitekeeper offers
+  *Compare everything* (reads every file) or, where it knows the previous HEAD,
+  *Assume it is at* it. The marker notes how its commit was found.
 - **Mac builds are for Apple Silicon only.** Each release now carries one Mac
   disk image, `Sitekeeper-<version>-macOS-AppleSilicon.dmg`; the Intel one is
   gone. A Mac with an Intel processor can keep using 1.16.2, the last build
@@ -27,9 +45,9 @@ All notable changes to Sitekeeper are documented here. This project follows
   server", on Windows and Mac alike. Folders the rules leave out are no longer
   opened, a *files only* folder no longer opens a subfolder it never reads, and
   a folder that really cannot be listed is now named in the error. After
-  updating, open *Sync ▾ ▸ Deploy status…* and press *Deploy* on a folder that
-  says it has no record: it is compared once and its commit recorded, so later
-  commits send only what changed.
+  updating, the next commit to such a folder records itself, so later commits
+  send only what changed; *Sync ▾ ▸ Deploy status…* ▸ *Deploy* does the same
+  for a folder that is not being committed to, after finding its commit.
 
 ### Notes
 - The macOS workflow no longer runs any action on the deprecated Node 20

@@ -546,7 +546,7 @@ def test_the_gate_request_carries_the_expected_holder(tmp_path):
 
 
 # ----- a one-off push stays a one-commit push ---------------------------------------------------
-def _plan_answer(repo, mode, marker=None):
+def _plan_answer(repo, mode, marker=None, first_mode=""):
     c1 = repo.commit({"site/a.php": "1"}, "first")
     c2 = repo.commit({"site/a.php": "2"}, "second")
     stub = tab_stub()
@@ -556,14 +556,22 @@ def _plan_answer(repo, mode, marker=None):
     stub._deploy_plan_ready.emit.side_effect = lambda token, answer: (got.update(answer), done.set())
     bind(stub, FileManagerTab, "_plan_deploy")
     deploy = _Deploy(rule_id="r1", repo=repo.path, old=c1, new=c2, marker=marker,
-                     lock_held=True, entry=object())
+                     lock_held=True, entry=object(), first_mode=first_mode)
     stub._plan_deploy(deploy)
     assert done.wait(30)
+    got["previous_head"] = c1
     return got
 
 
-def test_an_armed_folder_with_no_marker_compares_the_whole_folder(repo):
-    assert _plan_answer(repo, SyncMode.ON_COMMIT)["action"] == dm.FULL
+def test_an_armed_folder_with_no_marker_trusts_the_server_up_to_the_old_head(repo):
+    answer = _plan_answer(repo, SyncMode.ON_COMMIT)
+    assert answer["action"] == dm.DEPLOY
+    assert answer["base"] == answer["previous_head"]
+    assert answer["changes"] == [("M", "site/a.php")]
+
+
+def test_an_armed_folder_with_no_marker_compares_the_whole_folder_when_asked_to(repo):
+    assert _plan_answer(repo, SyncMode.ON_COMMIT, first_mode="compare")["action"] == dm.FULL
 
 
 def test_a_one_off_push_with_no_marker_stays_a_diff_from_the_old_head(repo):

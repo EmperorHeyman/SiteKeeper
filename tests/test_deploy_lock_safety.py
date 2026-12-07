@@ -280,7 +280,7 @@ def test_gitignored_files_that_will_go_up_are_noted(tmp_path):
 
     rule = SyncRule(profile_id="p", local=str(tmp_path), remote="/site",
                     mode=SyncMode.ON_COMMIT, id="r1")
-    deploy = make_deploy(lock_held=True)
+    deploy = make_deploy(lock_held=True, first_mode="compare")
     stub = bind(tab_stub(_deploys={deploy.token: deploy}, _closing=False),
                 FileManagerTab, "_on_deploy_plan")
     stub._rule.return_value = rule

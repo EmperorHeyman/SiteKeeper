@@ -69,7 +69,7 @@ def test_clicking_deploy_emits_the_rule_id(dialog):
 
 def test_not_recorded_offers_the_whole_folder_comparison(dialog):
     dialog.set_statuses([status(ds.NOT_RECORDED, head=HEAD)])
-    assert button(dialog).text() == "Deploy (compare the whole folder)"
+    assert button(dialog).text() == "Deploy (find the server's commit)"
     assert button(dialog).isEnabled()
     assert "No record" in line(dialog).text() and HEAD[:8] in line(dialog).text()
     assert dialog.findChild(QTreeWidget, "commits-r1") is None

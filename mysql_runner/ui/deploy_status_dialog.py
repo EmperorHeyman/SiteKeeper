@@ -176,8 +176,9 @@ class DeployStatusDialog(QDialog):
         if status.state == ds.NOT_RECORDED:
             return (
                 "No record of what this folder is at on the server. Deploying "
-                f"compares everything, then records {status.head[:8]}.",
-                "Deploy (compare the whole folder)", "", True, colours.amber,
+                "reads the size of its files to work out which commit it is at, "
+                f"sends what came after, then records {status.head[:8]}.",
+                "Deploy (find the server's commit)", "", True, colours.amber,
             )
         if status.state == ds.BEHIND:
             count = _commits(len(status.commits))
