@@ -24,7 +24,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from PyQt6.QtCore import (
     QEvent,
@@ -43,6 +43,7 @@ from PyQt6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -52,10 +53,12 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -285,6 +288,49 @@ class _FileTable(QTableWidget):
         drag = QDrag(self)
         drag.setMimeData(data)
         drag.exec(Qt.DropAction.CopyAction)
+
+
+class _ElidedLabel(QLabel):
+    """One line that shortens itself to fit, with the whole text on hover.
+
+    The tab's status used to be a wrapping line of its own under the footer,
+    which turned a long message into a paragraph across the bottom of the
+    window. It now shares the footer row, so it has to know how to be short.
+    """
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._full = ""
+        # Ignored, so a long message never widens the window to fit itself.
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(40)
+        self.setText(text)
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt naming
+        self._full = text or ""
+        self._elide()
+
+    def text(self) -> str:
+        return self._full
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        self._elide()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        # A message cut short is a click away, not only a hover away: the
+        # long ones are usually the explanations worth reading.
+        if self.toolTip():
+            QToolTip.showText(self.mapToGlobal(self.rect().topLeft()), self._full, self)
+        super().mousePressEvent(event)
+
+    def _elide(self) -> None:
+        one_line = " ".join(self._full.split())
+        shown = self.fontMetrics().elidedText(
+            one_line, Qt.TextElideMode.ElideRight, max(0, self.width())
+        )
+        QLabel.setText(self, shown)
+        self.setToolTip(self._full if shown != one_line else "")
 
 
 class _NoticeBar(QWidget):
@@ -566,7 +612,10 @@ class _PathBar(QWidget):
                 self._row.addWidget(self._overflow_button(hidden))
             if position:
                 self._row.addWidget(self._separator())
-            self._row.addWidget(self._crumb_button(label, target))
+            crumb = self._crumb_button(label, target)
+            if position == len(segments) - 1:
+                crumb.setObjectName("crumbnow")  # the folder you are in
+            self._row.addWidget(crumb)
         self._row.addStretch(1)
 
     def _crumb_button(self, label: str, target: str) -> QToolButton:
@@ -653,6 +702,8 @@ class _FilePane(QWidget):
     #: Rows were selected or deselected. The transfer buttons say how many
     #: items they are about to move and where to, so they need to hear this.
     selection_changed = pyqtSignal()
+    #: The permissions column was shown or hidden from the header's menu.
+    mode_column_toggled = pyqtSignal(bool)
 
     def __init__(self, title: str, parent: QWidget | None = None, *, posix: bool = False) -> None:
         super().__init__(parent)
@@ -683,20 +734,56 @@ class _FilePane(QWidget):
         self._child_path = lambda name: name
         self._parent_path = lambda: self._path
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        #: Whether this is the pane commands act on; see set_active.
+        self._active = False
+        #: Folders whose size has been measured. A directory's own size from
+        #: a listing is the size of its index on disk - 4.0 KB on most
+        #: servers, whatever is inside - so it is only shown once measured.
+        self._measured: set[str] = set()
 
-        header = QHBoxLayout()
-        self._title = QLabel(title)
-        self._title.setObjectName("title")
+        # One card per pane: header row, listing, footer. See pane_stylesheet.
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self._card = QFrame()
+        self._card.setObjectName("panecard")
+        outer.addWidget(self._card)
+        layout = QVBoxLayout(self._card)
+        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setSpacing(0)
+
+        head = QWidget()
+        head.setObjectName("panehead")
+        head_row = QHBoxLayout(head)
+        head_row.setContentsMargins(6, 5, 8, 5)
+        head_row.setSpacing(2)
+        # The pane's name is also a way into it: clicking it makes this the
+        # pane the commands act on, as clicking the listing does.
+        self._dot = QLabel()
+        self._dot.setObjectName("panedot")
+        self._title = QToolButton()
+        self._title.setObjectName("panetitle")
+        self._title.setText(title)
+        self._title.setAutoRaise(True)
+        self._title.clicked.connect(lambda: self._table.setFocus())
+
         self._count = QLabel("")
-        self._count.setObjectName("hint")
+        self._count.setObjectName("count")
+        self._note_icon = QLabel()
+        self._note = QLabel("")
+        self._note_icon.setVisible(False)
+        self._note.setVisible(False)
+        self._selinfo = QLabel("")
+        self._selinfo.setObjectName("selinfo")
         # Shown only while something is picked: the way back out of a
         # selection, for listings too long to have an empty spot to click.
         self._clear_btn = QToolButton()
-        self._clear_btn.setText("✕ Clear")
+        self._clear_btn.setText("Clear")
         self._clear_btn.setToolTip("Unselect everything in this pane (Esc)")
+        self._clear_btn.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        )
+        self._clear_btn.setIconSize(QSize(12, 12))
         self._clear_btn.clicked.connect(self.clear_selection)
         self._clear_btn.setVisible(False)
         self._back = _icon_button("back", "Back (Alt+Left)")
@@ -715,14 +802,13 @@ class _FilePane(QWidget):
             "Show only names containing this (Ctrl+F; Esc clears)"
         )
         self._filter_edit.setClearButtonEnabled(True)
-        self._filter_edit.setMaximumWidth(130)
+        self._filter_edit.setFixedWidth(150)
+        self._filter_icon = self._filter_edit.addAction(
+            theme.line_icon("search", True, size=14),
+            QLineEdit.ActionPosition.LeadingPosition,
+        )
         self._filter_edit.textChanged.connect(self._on_filter)
         self._filter_edit.installEventFilter(self)
-        header.addWidget(self._title)
-        header.addWidget(self._count)
-        header.addWidget(self._clear_btn)
-        header.addStretch(1)
-        header.addWidget(self._filter_edit)
         self._nav_buttons = {
             "back": self._back,
             "forward": self._forward,
@@ -730,14 +816,24 @@ class _FilePane(QWidget):
             "up": self._up,
             "refresh": self._refresh_btn,
         }
-        for button in self._nav_buttons.values():
-            header.addWidget(button)
-        layout.addLayout(header)
 
         self._path_bar = _PathBar(posix=posix)
         self._path_bar.navigate.connect(self.navigate.emit)
         self._path_bar.browse.connect(self.browse.emit)
-        layout.addWidget(self._path_bar)
+
+        # Name, then the way around (back, forward, recent, up), then where
+        # you are, then the filter and refresh: one row instead of three.
+        head_row.addWidget(self._dot)
+        head_row.addWidget(self._title)
+        head_row.addSpacing(4)
+        for button in (self._back, self._forward, self._recent, self._up):
+            head_row.addWidget(button)
+        head_row.addSpacing(4)
+        head_row.addWidget(self._path_bar, 1)
+        head_row.addSpacing(6)
+        head_row.addWidget(self._filter_edit)
+        head_row.addWidget(self._refresh_btn)
+        layout.addWidget(head)
 
         self._table = _FileTable(0, len(_COLUMNS))
         self._table.focused.connect(self.focused.emit)
@@ -758,25 +854,42 @@ class _FilePane(QWidget):
         # the ".." row must stay on top. _sorted() does it properly instead.
         self._table.setSortingEnabled(False)
         self._table.setAlternatingRowColors(False)
-        self._table.verticalHeader().setDefaultSectionSize(25)
+        # 25px rows were the cramped half of the old listing. 30 leaves room
+        # to aim and to read, and still shows a screenful.
+        self._table.verticalHeader().setDefaultSectionSize(30)
         self._table.setIconSize(QSize(16, 16))
+        self._table.setFrameShape(QFrame.Shape.NoFrame)
         header = self._table.horizontalHeader()
         header.setDefaultAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
+        # Numbers line up on the right, so their headings do too.
+        for column in (_SIZE, _MODIFIED):
+            heading = self._table.horizontalHeaderItem(column)
+            if heading is not None:
+                heading.setTextAlignment(
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                )
         header.setHighlightSections(False)
         header.setSectionsClickable(True)
         header.setSortIndicatorShown(True)
         header.setSortIndicator(_MODIFIED, Qt.SortOrder.DescendingOrder)
         header.sectionClicked.connect(self._on_sort)
         # The name takes whatever is left; the rest hold fixed, draggable
-        # widths sized for their content ("999.9 MB", "2026-08-26 14:03").
+        # widths sized for their content ("999.9 MB", "Yesterday 23:39").
         # Nothing re-fits them later, so a width the user drags out stays.
         header.setSectionResizeMode(_NAME, QHeaderView.ResizeMode.Stretch)
         for column, width in (
-            (_SIZE, 90), (_MODIFIED, 135), (_MODE, 60), (_SYNC, 46)
+            (_SIZE, 90), (_MODIFIED, 132), (_MODE, 60), (_SYNC, 46)
         ):
             header.resizeSection(column, width)
+        # Two columns that are empty nearly all the time do not get space all
+        # the time. Sync appears with a comparison's verdicts (set_diff);
+        # permissions are a right-click on the header away, and remembered.
+        self._table.setColumnHidden(_MODE, True)
+        self._table.setColumnHidden(_SYNC, True)
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self._on_header_menu)
         self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._on_menu)
         self._table.cellDoubleClicked.connect(self._on_double_click)
@@ -791,6 +904,24 @@ class _FilePane(QWidget):
         self._table.dropEvent = self._on_drop  # type: ignore[method-assign]
         self._table.itemSelectionChanged.connect(self._update_count)
         layout.addWidget(self._table, 1)
+
+        # What is here on the left, what is picked on the right.
+        foot = QWidget()
+        foot.setObjectName("panefoot")
+        foot.setFixedHeight(30)
+        foot_row = QHBoxLayout(foot)
+        foot_row.setContentsMargins(12, 0, 6, 0)
+        foot_row.setSpacing(10)
+        note = QHBoxLayout()
+        note.setSpacing(5)
+        note.addWidget(self._note_icon)
+        note.addWidget(self._note)
+        foot_row.addWidget(self._count)
+        foot_row.addLayout(note)
+        foot_row.addStretch(1)
+        foot_row.addWidget(self._selinfo)
+        foot_row.addWidget(self._clear_btn)
+        layout.addWidget(foot)
 
         self._sync_buttons()
 
@@ -807,6 +938,9 @@ class _FilePane(QWidget):
             # means nothing here, so the selection does not travel. Only
             # a re-listing of the *same* directory keeps it (see _render).
             self._table.clearSelection()
+        # A fresh listing carries raw directory sizes again; measurements
+        # arrive afterwards through update_entries.
+        self._measured = set()
         self._path = path
         self._entries = list(entries)
         self._path_bar.set_path(path)
@@ -833,6 +967,19 @@ class _FilePane(QWidget):
             self._table.setFocus()
             return True
         return super().eventFilter(obj, event)
+
+    def _on_header_menu(self, position) -> None:
+        """Right-click on the column headings: the columns that hide."""
+        menu = QMenu(self)
+        action = menu.addAction("Show permissions")
+        action.setCheckable(True)
+        action.setChecked(not self._table.isColumnHidden(_MODE))
+        chosen = menu.exec(self._table.horizontalHeader().mapToGlobal(position))
+        if chosen is action:
+            self.mode_column_toggled.emit(action.isChecked())
+
+    def set_mode_column(self, visible: bool) -> None:
+        self._table.setColumnHidden(_MODE, not visible)
 
     def _on_sort(self, column: int) -> None:
         if column == _SYNC:
@@ -924,9 +1071,11 @@ class _FilePane(QWidget):
         for entry in shown:
             self._append_row(
                 _display_name(entry),
-                "" if entry.is_dir and not entry.size else _human_size(entry.size),
-                _human_time(entry.modified),
+                "" if entry.is_dir and entry.name not in self._measured
+                else _human_size(entry.size),
+                _short_time(entry.modified),
                 perm.to_octal(entry.mode) if entry.mode is not None else "",
+                modified_full=_human_time(entry.modified),
                 is_dir=entry.is_dir,
                 name=entry.name,
                 is_link=entry.is_link,
@@ -945,19 +1094,22 @@ class _FilePane(QWidget):
         self._clear_btn.setVisible(bool(selected))
         self.selection_changed.emit()
         if selected:
-            size = sum(entry.size for entry in selected)
-            self._count.setText(
-                f"·  {len(selected)} selected - {_human_size(size)}"
-            )
-            return
+            text = f"{len(selected)} selected"
+            # A total that quietly leaves out unmeasured folders would be a
+            # wrong number, so it is shown only when every part is known.
+            if all(not e.is_dir or e.name in self._measured for e in selected):
+                text += f"  ·  {_human_size(sum(e.size for e in selected))}"
+            self._selinfo.setText(text)
+        else:
+            self._selinfo.setText("")
         if shown is None:
-            shown = self._sorted()
+            return  # only the selection changed; what is listed did not
         folders = sum(1 for entry in shown if entry.is_dir)
         files = len(shown) - folders
-        text = f"·  {folders} folder(s), {files} file(s)"
+        text = f"{_plural(folders, 'folder')}  ·  {_plural(files, 'file')}"
         if self._filter and len(shown) != len(self._entries):
-            text += f" of {len(self._entries)}"
-        self._count.setText(text if shown else "")
+            text += f"  (filtered from {len(self._entries)})"
+        self._count.setText(text if shown or self._entries else "")
 
     def _at_root(self) -> bool:
         if not self._path:
@@ -978,6 +1130,7 @@ class _FilePane(QWidget):
         name: str = "",
         is_link: bool = False,
         sync_hint: str = "",
+        modified_full: str = "",
     ) -> None:
         row = self._table.rowCount()
         self._table.insertRow(row)
@@ -1005,18 +1158,30 @@ class _FilePane(QWidget):
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
         self._table.setItem(row, _SIZE, size_item)
-        self._table.setItem(row, _MODIFIED, QTableWidgetItem(modified))
+        modified_item = QTableWidgetItem(modified)
+        modified_item.setTextAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        if modified_full:
+            modified_item.setToolTip(modified_full)
+        self._table.setItem(row, _MODIFIED, modified_item)
         self._table.setItem(row, _MODE, QTableWidgetItem(mode))
         self._table.setItem(row, _SYNC, QTableWidgetItem(""))
 
-    def update_entries(self, entries: list[RemoteEntry]) -> None:
+    def update_entries(
+        self, entries: list[RemoteEntry], *, measured=()
+    ) -> None:
         """Replace the rows in place (used when folder statistics arrive).
+
+        ``measured`` names the folders whose size in ``entries`` is now a real
+        total, so the listing can show it.
 
         Whatever was selected stays selected: statistics landing a second later
         must not throw away the selection the user just made. _render keeps it
         for every caller now, so there is nothing extra to do here.
         """
         self._entries = list(entries)
+        self._measured.update(measured)
         self._render()
 
     def _reselect(self, names: set[str]) -> None:
@@ -1051,6 +1216,8 @@ class _FilePane(QWidget):
 
     def set_diff(self, report, base_rel_of) -> None:
         """Mark each row with how it compares to the other side."""
+        # The column exists for these marks, so it shows only with them.
+        self._table.setColumnHidden(_SYNC, report is None)
         for row in range(self._table.rowCount()):
             item = self._table.item(row, _NAME)
             sync = self._table.item(row, _SYNC)
@@ -1088,16 +1255,46 @@ class _FilePane(QWidget):
         """Colour this pane's path bar by what it is: yours, or the server's."""
         self._path_bar.mark_side(remote=remote, live=live)
 
+    def set_active(self, active: bool) -> None:
+        """Mark this as the pane commands act on, or not.
+
+        The card's edge, the dot by its name and its selected rows take the
+        action colour, so which side the transfer button will act on is
+        visible without reading the button.
+        """
+        if active == self._active:
+            return
+        self._active = active
+        value = "true" if active else "false"
+        for widget in (self._card, self._table, self._dot, self._title):
+            widget.setProperty("active", value)
+            # A property only restyles once the widget is polished again.
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+        self._table.viewport().update()
+
+    def set_note(self, text: str) -> None:
+        """A short fact about this folder for the footer, e.g. how it syncs."""
+        self._note.setText(text)
+        self._note.setVisible(bool(text))
+        self._note_icon.setVisible(bool(text))
+
     def set_theme(self, dark: bool) -> None:
         """Repaint the navigation and listing glyphs for the current theme."""
         for kind, button in self._nav_buttons.items():
             button.setIcon(theme.nav_icon(kind, dark))
+        self._filter_icon.setIcon(theme.line_icon("search", dark, size=14))
+        self._clear_btn.setIcon(theme.line_icon("close", dark, size=12))
+        self._note_icon.setPixmap(
+            theme.line_icon("sync", dark, size=13).pixmap(QSize(13, 13))
+        )
         self._hover_colour = _hover_colour(dark)
         if dark != self._dark:
             self._dark = dark
             self._render()  # the row icons carry the old palette otherwise
 
     def clear_diff(self) -> None:
+        self._table.setColumnHidden(_SYNC, True)
         for row in range(self._table.rowCount()):
             item = self._table.item(row, _SYNC)
             if item is not None:
@@ -1742,7 +1939,18 @@ class FileManagerTab(QWidget):
         self._connect_to_server()
 
     # ----- UI -------------------------------------------------------------
+    def _iconize(self, button, name: str, *, size: int = 15) -> None:
+        """Give a bar button its line icon, and re-tint it with the theme."""
+        button.setIconSize(QSize(size, size))
+        button.setIcon(theme.line_icon(name, self._dark, size=size))
+        if isinstance(button, QToolButton):
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._icon_widgets.append((button, name, size))
+
     def _build_ui(self) -> None:
+        #: (button, icon name, size) for everything _iconize dressed.
+        self._icon_widgets: list[tuple[QWidget, str, int]] = []
+        self._dark = True
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -1774,7 +1982,8 @@ class FileManagerTab(QWidget):
         )
         self._local.selection_changed.connect(self._refresh_actions)
 
-        self._remote = _FilePane(f"Remote - {self._profile.label}", posix=True)
+        # The tab already names the connection, so the pane does not repeat it.
+        self._remote = _FilePane("Remote", posix=True)
         self._remote.bind_paths(self._remote_child, self._remote_parent)
         self._remote.navigate.connect(self._list_remote)
         self._remote.open_file.connect(self._on_edit_remote)
@@ -1790,11 +1999,20 @@ class FileManagerTab(QWidget):
         self._remote.selection_changed.connect(self._refresh_actions)
         self._remote.mark_side(remote=True, live=self._is_production)
         self._local.mark_side(remote=False)
+        show_mode = self._settings.show_permissions
+        for pane in (self._local, self._remote):
+            pane.set_mode_column(show_mode)
+            pane.mode_column_toggled.connect(self._on_mode_column_toggled)
+        self._local.set_active(not self._remote_active)
+        self._remote.set_active(self._remote_active)
 
         panes = QSplitter(Qt.Orientation.Horizontal)
         panes.addWidget(self._local)
         panes.addWidget(self._remote)
         panes.setSizes([500, 500])
+        # Two cards with a gutter between them, rather than a hairline.
+        panes.setHandleWidth(10)
+        panes.setObjectName("panesplit")
 
         self._queue_panel = TransferQueuePanel(workers=self._settings.transfer_workers)
         self._queue_panel.setVisible(False)
@@ -1821,13 +2039,6 @@ class FileManagerTab(QWidget):
 
         self.layout().addWidget(self._build_footer())
 
-        # The status line closes the tab off with its own top border, so the
-        # window reads as header / work area / footer rather than one field.
-        self._status = QLabel("Connecting…")
-        self._status.setObjectName("status")
-        self._status.setWordWrap(True)
-        self.layout().addWidget(self._status)
-
     def _build_header(self) -> QWidget:
         """The session bar: what acts on the connection rather than a selection.
 
@@ -1838,18 +2049,31 @@ class FileManagerTab(QWidget):
         bar = QWidget()
         bar.setObjectName("toolbar")
         row = QHBoxLayout(bar)
-        row.setContentsMargins(10, 7, 10, 7)
-        row.setSpacing(6)
+        row.setContentsMargins(12, 6, 10, 6)
+        row.setSpacing(4)
 
+        # A dot in the state's colour, the state in words, the protocol in
+        # grey. It used to be an outlined pill, which read as a button.
+        self._state_dot = QLabel()
+        self._state_dot.setObjectName("statedot")
+        self._state_dot.setProperty("state", "busy")
         self._state_pill = QLabel("Connecting…")
-        self._state_pill.setObjectName("pill")
-        self._state_pill.setProperty("state", "busy")
+        self._state_pill.setObjectName("connstate")
+        kind = QLabel(self._profile.kind.value.upper())
+        kind.setObjectName("connkind")
+        row.addWidget(self._state_dot)
+        row.addSpacing(4)
         row.addWidget(self._state_pill)
+        row.addSpacing(4)
+        row.addWidget(kind)
         if self._is_production:
+            row.addSpacing(6)
             row.addWidget(
                 theme.production_badge("Files here are live. Uploads take effect at once.")
             )
         row.addSpacing(10)
+        row.addWidget(theme.divider(vertical=True))
+        row.addSpacing(6)
 
         # Comparing is occasional - a question you ask now and then, not a
         # mode you sit in - so it lives in the Sync menu, on F9, and in both
@@ -1865,12 +2089,14 @@ class FileManagerTab(QWidget):
         sync_menu = QMenu(self._sync_btn)
         sync_menu.aboutToShow.connect(lambda: self._fill_sync_menu(sync_menu))
         self._sync_btn.setMenu(sync_menu)
+        self._iconize(self._sync_btn, "sync")
         row.addWidget(self._sync_btn)
 
         self._queue_btn = QPushButton("Queue")
         self._queue_btn.setCheckable(True)
         self._queue_btn.setToolTip("Show the transfer queue (Ctrl+Shift+Q)")
         self._queue_btn.toggled.connect(self._queue_panel_visible)
+        self._iconize(self._queue_btn, "queue")
         row.addWidget(self._queue_btn)
 
         # Undo is one step of the history, not a button of its own: it was
@@ -1883,6 +2109,7 @@ class FileManagerTab(QWidget):
         history_menu = QMenu(self._history_btn)
         history_menu.aboutToShow.connect(lambda: self._fill_history_menu(history_menu))
         self._history_btn.setMenu(history_menu)
+        self._iconize(self._history_btn, "history")
         row.addWidget(self._history_btn)
 
         row.addStretch(1)
@@ -1901,6 +2128,7 @@ class FileManagerTab(QWidget):
                 ("Open in PuTTY / your terminal", "", self._on_external_terminal),
             ),
         )
+        self._iconize(self._terminal_btn, "terminal")
         row.addWidget(self._terminal_btn)
 
         self._server_btn = _menu_button(
@@ -1921,6 +2149,7 @@ class FileManagerTab(QWidget):
                 ),
             ),
         )
+        self._iconize(self._server_btn, "server")
         # Hidden until the connection says it really has a shell.
         self._server_btn.setVisible(False)
         self._shell_buttons: list[QWidget] = [self._server_btn]
@@ -1939,41 +2168,48 @@ class FileManagerTab(QWidget):
         # always - what changes is which of them is *the* action right now,
         # and that follows the pane you are working in. Two loud buttons would
         # be no louder than none; see _refresh_actions.
-        self._upload_btn = QPushButton("▲ Upload")
+        self._upload_btn = QPushButton("Upload")
         self._upload_btn.setObjectName("primary")
         self._upload_btn.clicked.connect(self._on_upload)
-        self._download_btn = QPushButton("▼ Download")
+        self._download_btn = QPushButton("Download")
         self._download_btn.setObjectName("secondary")
         self._download_btn.clicked.connect(self._on_download)
         row.addWidget(self._upload_btn)
         row.addWidget(self._download_btn)
 
-        row.addSpacing(12)
+        row.addSpacing(6)
+        row.addWidget(theme.divider(vertical=True))
+        row.addSpacing(6)
 
         mkdir_btn = QPushButton("New folder")
         mkdir_btn.setToolTip(
             "F7. A path makes every folder in it: releases/2026/08"
         )
         mkdir_btn.clicked.connect(self._on_mkdir)
+        self._iconize(mkdir_btn, "folder-plus")
         mkfile_btn = QPushButton("New file")
         mkfile_btn.setToolTip(
             "Shift+F4. Creates it empty; an existing file is left alone"
         )
         mkfile_btn.clicked.connect(self._on_mkfile)
+        self._iconize(mkfile_btn, "file-plus")
         rename_btn = QPushButton("Rename")
+        rename_btn.setToolTip("F2")
         rename_btn.clicked.connect(self._on_rename)
-        delete_btn = QPushButton("Delete")
-        delete_btn.setObjectName("danger")
-        delete_btn.clicked.connect(self._on_delete)
-        for button in (mkdir_btn, mkfile_btn, rename_btn, delete_btn):
+        self._iconize(rename_btn, "rename")
+        for button in (mkdir_btn, mkfile_btn, rename_btn):
             row.addWidget(button)
 
-        row.addSpacing(12)
-
+        # Delete is in here, not on the bar. A red button at rest was the
+        # second-loudest thing in the window and the one you least want to
+        # hit by accident; the Del key, both right-click menus and the
+        # confirmation it asks for are where the red belongs.
         more = _menu_button(
             "More",
-            "Less frequent actions",
+            "Delete, permissions and less frequent actions",
             (
+                ("Delete…", "Del", self._on_delete),
+                (None, "", None),
                 ("Permissions…", "", self._on_permissions),
                 ("Link target…", "", self._on_link_target),
                 ("Digest…", "", self._on_digest_selected),
@@ -1984,9 +2220,37 @@ class FileManagerTab(QWidget):
                 ("Browse local…", "", self._on_browse_local),
             ),
         )
+        self._iconize(more, "more")
         row.addWidget(more)
+        row.addSpacing(12)
 
-        row.addStretch(1)
+        # The tab's status shares this row instead of a line of its own.
+        self._status = _ElidedLabel("Connecting…")
+        self._status.setObjectName("footstatus")
+        row.addWidget(self._status, 1)
+
+        # Said once, briefly, with the reason a hover away - it used to be a
+        # sentence appended to the status line on every connect.
+        self._limits_btn = QToolButton()
+        self._limits_btn.setText("File transfer only")
+        self._limits_btn.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        )
+        self._limits_btn.setToolTip(
+            "This connection only transfers files, so archives, search and "
+            "disk usage are not available here. Terminal still opens a shell "
+            "on this server over SSH."
+        )
+        self._limits_btn.clicked.connect(
+            lambda: QToolTip.showText(
+                self._limits_btn.mapToGlobal(self._limits_btn.rect().topLeft()),
+                self._limits_btn.toolTip(),
+                self._limits_btn,
+            )
+        )
+        self._iconize(self._limits_btn, "info", size=14)
+        self._limits_btn.setVisible(False)
+        row.addWidget(self._limits_btn)
 
         self._progress = QProgressBar()
         self._progress.setVisible(False)
@@ -2026,7 +2290,12 @@ class FileManagerTab(QWidget):
             QShortcut(QKeySequence(keys), self, slot)
 
     def set_dark_mode(self, enable: bool) -> None:
+        self._dark = enable
         self.setStyleSheet(theme.pane_stylesheet(enable))
+        for button, name, size in self._icon_widgets:
+            button.setIcon(theme.line_icon(name, enable, size=size))
+        if hasattr(self, "_upload_btn"):
+            self._refresh_actions()  # the transfer arrows are tinted by role
         colours = theme.diff_colours(enable)
         for pane in (self._local, self._remote):
             pane.set_diff_colours(colours)
@@ -2240,13 +2509,7 @@ class FileManagerTab(QWidget):
         has_shell = Capability.EXEC in capabilities
         for button in self._shell_buttons:
             button.setVisible(has_shell)
-        if not has_shell:
-            self._set_status(
-                self._status.text()
-                + "  (file transfer only, so archives, search and disk usage "
-                "are not available here - Terminal still opens a shell on "
-                "this server over SSH)"
-            )
+        self._limits_btn.setVisible(not has_shell)
 
     def _on_failed(self, message: str) -> None:
         self._connected = False
@@ -2452,7 +2715,10 @@ class FileManagerTab(QWidget):
                 )
         from mysql_runner.transfer.treestat import apply_folder_stats
 
-        self._remote.update_entries(apply_folder_stats(self._remote.entries, stats))
+        self._remote.update_entries(
+            apply_folder_stats(self._remote.entries, stats),
+            measured=[name for name, value in stats.items() if value is not None],
+        )
         self._apply_diff_marks()
 
     def _request_local_stats(
@@ -2490,7 +2756,10 @@ class FileManagerTab(QWidget):
             return
         from mysql_runner.transfer.treestat import apply_folder_stats
 
-        self._local.update_entries(apply_folder_stats(self._local.entries, stats))
+        self._local.update_entries(
+            apply_folder_stats(self._local.entries, stats),
+            measured=[name for name, value in stats.items() if value is not None],
+        )
         self._apply_diff_marks()
 
     # ----- local side -----------------------------------------------------
@@ -5491,10 +5760,8 @@ class FileManagerTab(QWidget):
                 )
         self._local.set_sync_marks(marks)
         here = self._sync_store.find(self._profile.id, base) if base else None
-        self._local.set_title(
-            f"Local - synced {here.mode.label.lower()}, {here.scope}"
-            if here
-            else "Local"
+        self._local.set_note(
+            f"Synced {here.mode.label.lower()}, {here.scope}" if here else ""
         )
         if hasattr(self, "_sync_btn"):
             live = len(self._armed_rules())
@@ -5944,8 +6211,17 @@ class FileManagerTab(QWidget):
     # ----- commands -------------------------------------------------------
     def _set_active(self, *, remote: bool) -> None:
         self._remote_active = remote
+        self._local.set_active(not remote)
+        self._remote.set_active(remote)
         # Which pane you are in decides which transfer is the offered one.
         self._refresh_actions()
+
+    def _on_mode_column_toggled(self, visible: bool) -> None:
+        """Show or hide permissions in both panes, and keep the choice."""
+        self._settings.show_permissions = visible
+        self._settings.save()
+        for pane in (self._local, self._remote):
+            pane.set_mode_column(visible)
 
     def _active_pane(self) -> _FilePane:
         return self._remote if self._remote_active else self._local
@@ -6997,13 +7273,19 @@ class FileManagerTab(QWidget):
             # point the loud button at the user's own disk.
             uploading = True
 
+        remote_path = self._remote.path
+        local_path = self._local.path
         self._dress_action(
             self._upload_btn,
             primary=uploading,
             count=len(local),
-            arrow="▲",
+            # Local is on the left and the server on the right, so things
+            # going up travel rightwards - the arrow points where they land.
+            arrow="arrow-right",
             verb="Upload",
-            target=self._remote.path or "the server",
+            target=remote_path or "the server",
+            short=(remote_path.rstrip("/").rsplit("/", 1)[-1] or "/")
+            if remote_path else "",
             empty="Pick files on the left to upload",
             blocked="" if self._connected else "Not connected yet",
         )
@@ -7011,18 +7293,26 @@ class FileManagerTab(QWidget):
             self._download_btn,
             primary=not uploading,
             count=len(remote),
-            arrow="▼",
+            arrow="arrow-left",
             verb="Download",
-            target=self._local.path or "this machine",
+            target=local_path or "this machine",
+            short=(os.path.basename(local_path.rstrip("\\/")) or local_path)
+            if local_path else "",
             empty="Pick files on the right to download",
             blocked="" if self._connected else "Not connected yet",
         )
 
     def _dress_action(
         self, button, *, primary: bool, count: int, arrow: str, verb: str,
-        target: str, empty: str, blocked: str,
+        target: str, short: str, empty: str, blocked: str,
     ) -> None:
-        """Give one transfer button its label, its tooltip and its weight."""
+        """Give one transfer button its label, its tooltip and its weight.
+
+        The label names the folder things will land in ("Upload 2 to hr"),
+        so what the press does can be read off the button itself. Only the
+        last folder: the whole path would make the button grow and shrink
+        as you navigate, and it is in the tooltip.
+        """
         role = "primary" if primary else "secondary"
         if button.objectName() != role:
             button.setObjectName(role)
@@ -7032,22 +7322,31 @@ class FileManagerTab(QWidget):
             button.style().polish(button)
         enabled = bool(count) and not blocked
         button.setEnabled(enabled)
+        colours = theme.palette(self._dark)
+        if not enabled:
+            tint = colours.text_faint
+        elif primary:
+            tint = colours.primary_text
+        else:
+            tint = colours.text
+        button.setIconSize(QSize(15, 15))
+        button.setIcon(theme.line_icon(arrow, self._dark, size=15, colour=tint))
         if not count:
-            button.setText(f"{arrow} {verb}")
+            button.setText(verb)
             button.setToolTip(blocked or empty)
             return
-        button.setText(f"{arrow} {verb} {count}")
+        button.setText(f"{verb} {count} to {short}" if short else f"{verb} {count}")
         button.setToolTip(
             blocked
-            or f"{verb} {count} item(s) into {target}"
+            or f"{verb} {_plural(count, 'item')} into {target}"
         )
 
     def _set_connection_state(self, state: str, text: str = "") -> None:
-        """The pill in the corner: connecting, connected, or not.
+        """The dot and word in the corner: connecting, connected, or not.
 
         Connection state used to live only in the status line, mixed in with
         every other message and overwritten by the next one - so "why is
-        nothing happening?" had no answer on screen. One pill, always in the
+        nothing happening?" had no answer on screen. One dot, always in the
         same place, in the one colour that says which of three things is true.
         """
         labels = {
@@ -7058,10 +7357,12 @@ class FileManagerTab(QWidget):
         pill = self._state_pill
         pill.setText(labels.get(state, state))
         pill.setToolTip(text or labels.get(state, ""))
-        if pill.property("state") != state:
-            pill.setProperty("state", state)
-            pill.style().unpolish(pill)
-            pill.style().polish(pill)
+        dot = self._state_dot
+        dot.setToolTip(pill.toolTip())
+        if dot.property("state") != state:
+            dot.setProperty("state", state)
+            dot.style().unpolish(dot)
+            dot.style().polish(dot)
 
     # ----- status ---------------------------------------------------------
     def _set_status(self, message: str) -> None:
@@ -7323,6 +7624,42 @@ def _human_size(size: int) -> str:
             return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
         value /= 1024
     return f"{value:.1f} TB"
+
+
+def _plural(count: int, noun: str) -> str:
+    """ "1 folder", "28 folders" - never "28 folder(s)"."""
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _short_time(epoch: float | None, *, today: date | None = None) -> str:
+    """A listing date the way people say it: "Today 01:27", "3 Dec 21:11".
+
+    A column of "2026-12-07 23:39" makes you read eleven characters to learn
+    "yesterday". The full timestamp stays in the cell's tooltip. Month names
+    are spelled out here rather than taken from strftime, which follows the
+    machine's locale and would mix languages into an English interface.
+    """
+    if not epoch:
+        return ""
+    try:
+        moment = datetime.fromtimestamp(epoch)
+    except (OverflowError, OSError, ValueError):
+        return ""
+    today = today or date.today()
+    day = moment.date()
+    clock = moment.strftime("%H:%M")
+    if day == today:
+        return f"Today {clock}"
+    if day == today - timedelta(days=1):
+        return f"Yesterday {clock}"
+    month = _MONTHS[day.month - 1]
+    if day.year == today.year:
+        return f"{day.day} {month} {clock}"
+    return f"{day.day} {month} {day.year}"
 
 
 def _human_time(epoch: float | None) -> str:

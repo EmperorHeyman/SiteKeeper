@@ -20,9 +20,11 @@ Widgets opt into a role with ``setObjectName``:
 
 from __future__ import annotations
 
+import os
+import tempfile
 from dataclasses import dataclass
 
-from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtCore import QByteArray, QPointF, QRectF, Qt
 from PyQt6.QtGui import (
     QColor,
     QFont,
@@ -33,6 +35,11 @@ from PyQt6.QtGui import (
     QPixmap,
 )
 from PyQt6.QtWidgets import QFrame, QLabel, QSizePolicy, QWidget
+
+try:  # Ships with every PyQt6 wheel; the painted fallbacks cover a build without it.
+    from PyQt6.QtSvg import QSvgRenderer
+except ImportError:  # pragma: no cover - depends on the build
+    QSvgRenderer = None  # type: ignore[assignment,misc]
 
 
 @dataclass(frozen=True)
@@ -65,6 +72,10 @@ class Palette:
     #: is about to act on, so the button and its target are visibly a pair.
     primary_soft: str
     primary_edge: str
+    #: Selected rows in the pane you are working in. The other pane's
+    #: selection stays neutral, so the tint answers "which side will the
+    #: button act on?" without reading anything.
+    primary_tint: str
     #: Surface for a control that has lost its outline but must still look
     #: pressable. It cannot be ``card``: in the light theme card and panel are
     #: both white, so a chip painted in it disappears into the toolbar.
@@ -96,7 +107,9 @@ DARK = Palette(
     border_soft="#28282c",
     text="#e6e6e8",
     text_dim="#a2a2a8",
-    text_faint="#6e6e74",
+    # #6e6e74 was 3.6:1 on the panel - under the 4.5:1 small text needs, and
+    # small grey text is exactly what this colour is used for.
+    text_faint="#85858c",
     accent="#c9c9ce",
     accent_soft="#2a2a2e",
     accent_text="#141415",
@@ -105,11 +118,13 @@ DARK = Palette(
     amber="#f0a83c",
     red="#e5484d",
     scrollbar="#3d3d42",
-    primary="#3d7eff",
-    primary_hover="#5590ff",
+    # #3d7eff carried white text at 3.7:1; this one is 4.6:1.
+    primary="#2f6fe4",
+    primary_hover="#2864d4",
     primary_text="#ffffff",
     primary_soft="#141c2e",
     primary_edge="#2b4a86",
+    primary_tint="#1b2a47",
     chip="#202023",
     chip_hover="#2a2a2e",
 )
@@ -123,7 +138,7 @@ LIGHT = Palette(
     border_soft="#e6e6e9",
     text="#1b1b1d",
     text_dim="#5f5f66",
-    text_faint="#8f8f96",
+    text_faint="#74747b",
     accent="#3a3a3f",
     accent_soft="#e9e9eb",
     accent_text="#ffffff",
@@ -137,6 +152,7 @@ LIGHT = Palette(
     primary_text="#ffffff",
     primary_soft="#eaf1ff",
     primary_edge="#b7ceff",
+    primary_tint="#dbe7fd",
     chip="#ececed",
     chip_hover="#e0e0e3",
 )
@@ -196,17 +212,132 @@ def divider(*, vertical: bool = False, parent: QWidget | None = None) -> QFrame:
     return line
 
 
+#: One family of line icons for every control: 24-unit grid, round caps,
+#: stroke only. Drawn from SVG at runtime and tinted per theme, so a button's
+#: icon is always the colour of its text. Filled glyphs read as louder than
+#: their labels, which is the opposite of what a toolbar icon is for.
+_ICON_PATHS: dict[str, str] = {
+    "plus": '<path d="M12 5v14M5 12h14"/>',
+    "sidebar": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+    "search": '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+    "settings": (
+        '<path d="M4 6h9M19 6h1M4 12h3M13 12h7M4 18h11M21 18h-1"/>'
+        '<circle cx="16" cy="6" r="2.2"/><circle cx="10" cy="12" r="2.2"/>'
+        '<circle cx="18" cy="18" r="2.2"/>'
+    ),
+    "lock": '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    "sync": (
+        '<path d="M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5'
+        'M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5"/>'
+    ),
+    "queue": '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>',
+    "history": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    "terminal": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M12 15h5"/>',
+    "server": (
+        '<rect x="3" y="4" width="18" height="7" rx="1.5"/>'
+        '<rect x="3" y="13" width="18" height="7" rx="1.5"/>'
+        '<path d="M7 7.5h.01M7 16.5h.01"/>'
+    ),
+    "folder": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    "folder-plus": (
+        '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5'
+        'a2 2 0 0 1-2-2zM12 10v6M9 13h6"/>'
+    ),
+    "file-plus": (
+        '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'
+        'M14 3v5h5M12 12v6M9 15h6"/>'
+    ),
+    "rename": '<path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/>',
+    "more": '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.2"/>',
+    "info": '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+    "arrow-right": '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    "arrow-left": '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+    "arrow-up": '<path d="M12 19V5M5 12l7-7 7 7"/>',
+    "chevron-left": '<path d="m15 18-6-6 6-6"/>',
+    "chevron-right": '<path d="m9 18 6-6-6-6"/>',
+    "chevron-down": '<path d="m6 9 6 6 6-6"/>',
+    "refresh": '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>',
+    "git": (
+        '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/>'
+        '<circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10a6 6 0 0 1-6 6H8"/>'
+    ),
+    "close": '<path d="M18 6 6 18M6 6l12 12"/>',
+}
+
+_line_icon_cache: dict[tuple[str, str, int, str], QIcon] = {}
+
+
+def line_icon(
+    name: str, dark: bool, *, size: int = 16, colour: str | None = None,
+    fill: str = "none",
+) -> QIcon:
+    """One of the line icons above, in ``colour`` (the dim text colour if None).
+
+    Returns an empty icon for an unknown name, or when this build has no SVG
+    support - a button then simply shows its text.
+    """
+    tint = colour or palette(dark).text_dim
+    key = (name, tint, size, fill)
+    cached = _line_icon_cache.get(key)
+    if cached is not None:
+        return cached
+    body = _ICON_PATHS.get(name)
+    if body is None or QSvgRenderer is None:
+        return QIcon()
+    icon = _svg_icon(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+        f'fill="{fill}" stroke="{tint}" stroke-width="1.8" '
+        f'stroke-linecap="round" stroke-linejoin="round">{body}</svg>',
+        size,
+    )
+    _line_icon_cache[key] = icon
+    return icon
+
+
+def _svg_icon(svg: str, size: int) -> QIcon:
+    """Render an SVG string into an icon at 1x and 2x."""
+    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    icon = QIcon()
+    # Two sizes, so the icon stays sharp on a 150-200% Windows scale too.
+    for scale in (1, 2):
+        pixmap = QPixmap(size * scale, size * scale)
+        pixmap.fill(QColor(0, 0, 0, 0))
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        renderer.render(painter, QRectF(0, 0, size * scale, size * scale))
+        painter.end()
+        pixmap.setDevicePixelRatio(scale)
+        icon.addPixmap(pixmap)
+    return icon
+
+
+#: nav_icon's kinds, in the line family.
+_NAV_LINES = {
+    "back": "chevron-left",
+    "forward": "chevron-right",
+    "up": "arrow-up",
+    "down": "chevron-down",
+    "refresh": "refresh",
+    "browse": "folder",
+}
+
+
 def nav_icon(kind: str, dark: bool, *, size: int = 14) -> QIcon:
-    """A small navigation glyph, painted rather than typed.
+    """A small navigation glyph, drawn rather than typed.
 
     Two earlier attempts failed for opposite reasons: text arrows ("◀", "⟳")
     are missing from some Windows UI fonts and came out blank or as a stray
     letter, and Qt's own standard icons are drawn in a fixed dark grey that
-    disappears against a dark window. Painting them means they always show and
-    always match the theme.
+    disappears against a dark window. Drawing them means they always show and
+    always match the theme. They come from the line family when it is
+    available, so they match every other icon; the painted shapes below are
+    the fallback.
 
     Kinds: ``back``, ``forward``, ``up``, ``down``, ``refresh``, ``browse``.
     """
+    lined = line_icon(_NAV_LINES.get(kind, ""), dark, size=16)
+    if not lined.isNull():
+        return lined
     colour = QColor(palette(dark).text_dim)
     scale = 2  # draw at 2x so the edges stay crisp when scaled down
     pixmap = QPixmap(size * scale, size * scale)
@@ -287,6 +418,20 @@ def entry_icon(kind: str, dark: bool, *, size: int = 16) -> QIcon:
     if cached is not None:
         return cached
     c = palette(dark)
+    if kind == "folder" and QSvgRenderer is not None:
+        # An outline with a whisper of fill, in a muted gold. The solid amber
+        # folder it replaces was the brightest thing in the window, repeated
+        # on every row - a listing of folders looked like a warning.
+        gold = "#d4a94f" if dark else "#a8761b"
+        icon = _svg_icon(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+            f'fill="{gold}" fill-opacity="0.18" stroke="{gold}" '
+            'stroke-width="1.7" stroke-linejoin="round">'
+            f'{_ICON_PATHS["folder"]}</svg>',
+            size,
+        )
+        _entry_icon_cache[key] = icon
+        return icon
     scale = 2  # draw at 2x so the edges stay crisp when scaled down
     pixmap = QPixmap(size * scale, size * scale)
     pixmap.fill(QColor(0, 0, 0, 0))
@@ -647,6 +792,20 @@ QLabel#pill[state="fail"] {{ color: {c.red}; border-color: {c.red}; }}
    alongside the credentials is wrong. Amber, the same as busy, because both
    mean "not settled yet" and a fourth colour would be one nobody can read. */
 QLabel#pill[state="warn"] {{ color: {c.amber}; border-color: {c.amber}; }}
+/* A tab's own connection state: a dot in the state's colour and the word in
+   plain text. It used to be an outlined pill, which looked like a button -
+   and is not one. */
+QLabel#connstate {{ color: {c.text}; font-weight: 600; }}
+QLabel#connkind {{ color: {c.text_faint}; }}
+QLabel#statedot {{
+    background: {c.text_faint};
+    border-radius: 4px;
+    min-width: 8px; max-width: 8px;
+    min-height: 8px; max-height: 8px;
+}}
+QLabel#statedot[state="busy"] {{ background: {c.amber}; }}
+QLabel#statedot[state="ok"] {{ background: {c.green}; }}
+QLabel#statedot[state="fail"] {{ background: {c.red}; }}
 
 /* ----- buttons -------------------------------------------------------- */
 QPushButton {{
@@ -769,23 +928,25 @@ QWidget#footerbar {{
     background: {c.panel};
     border-top: 1px solid {c.border_soft};
 }}
-/* Toolbar controls lose their outline but keep a surface. A row of eight
-   outlined rectangles is eight things shouting equally, so the border goes -
-   but taking the background as well leaves text that no longer looks
-   pressable, and a control nobody can see is not an improvement on one that
-   shouts. A quiet chip says "button" without competing with the one button
-   that is the point of the screen. */
+/* Toolbar controls are ghosts: no outline and no surface until hovered. A row
+   of chips was still a row of equal rectangles - a dozen of them across the
+   two bars, all the same weight - and it was the chips, not the labels, that
+   made the window feel busy. What says "button" now is the line icon beside
+   each label, which costs no area, and the hover fill. The one action that
+   matters keeps its colour (below), so it is the only shape in the bar. */
 QWidget#toolbar QPushButton, QWidget#footerbar QPushButton,
 QWidget#toolbar QToolButton#menubutton, QWidget#footerbar QToolButton#menubutton {{
-    background: {c.chip};
+    background: transparent;
     border-color: transparent;
+    color: {c.text};
+    padding: 5px 10px;
 }}
 QWidget#toolbar QPushButton:hover:!disabled,
 QWidget#footerbar QPushButton:hover:!disabled,
 QWidget#toolbar QToolButton#menubutton:hover,
 QWidget#footerbar QToolButton#menubutton:hover {{
     background: {c.chip_hover};
-    border-color: {c.border};
+    border-color: transparent;
 }}
 QWidget#toolbar QPushButton:checked, QWidget#footerbar QPushButton:checked {{
     background: {c.accent_soft};
@@ -813,19 +974,25 @@ QWidget#footerbar QPushButton#primary:disabled {{
     color: {c.text_faint};
     border: 1px dashed {c.primary_edge};
 }}
+/* The transfer that is not being offered right now is an ordinary ghost: it
+   keeps its place, so nothing moves when the offer swaps sides. */
 QWidget#toolbar QPushButton#secondary, QWidget#footerbar QPushButton#secondary {{
-    background: {c.chip};
-    border-color: {c.primary_edge};
+    background: transparent;
+    border-color: transparent;
 }}
 QWidget#toolbar QPushButton#secondary:hover:!disabled,
 QWidget#footerbar QPushButton#secondary:hover:!disabled {{
-    border-color: {c.primary};
+    background: {c.chip_hover};
+    border-color: transparent;
 }}
 QWidget#toolbar QPushButton#secondary:disabled,
 QWidget#footerbar QPushButton#secondary:disabled {{
     background: transparent;
     color: {c.text_faint};
-    border-color: {c.border_soft};
+    border-color: transparent;
+}}
+QWidget#toolbar QPushButton:disabled, QWidget#footerbar QPushButton:disabled {{
+    border-color: transparent;
 }}
 QWidget#toolbar QPushButton#danger, QWidget#footerbar QPushButton#danger {{
     color: {c.red};
@@ -866,9 +1033,11 @@ QWidget#sidebar QTreeWidget {{
     border: 0;
     outline: 0;
 }}
+/* The right-hand padding is room for the protocol badge and open-tab dot the
+   list's delegate paints there - without it a long name runs under them. */
 QWidget#sidebar QTreeWidget::item {{
     border-radius: 6px;
-    padding: 5px 6px 5px 10px;
+    padding: 6px 58px 6px 10px;
     margin: 1px 4px;
     color: {c.text_dim};
 }}
@@ -907,8 +1076,9 @@ QWidget#sidebar QTreeWidget::branch:!has-children {{
     border-image: none;
     image: none;
 }}
-/* The sidebar's own buttons follow the toolbar rule: quiet chips, with the
-   one that opens a connection wearing the action colour. */
+/* The sidebar's own buttons are quiet chips. Opening a connection is a
+   double-click or Enter on it - the list itself is the control - so nothing
+   down here wears the action colour any more. */
 QWidget#sidebar QPushButton {{
     background: {c.chip};
     border-color: transparent;
@@ -1185,18 +1355,99 @@ QLabel#prompt {{ color: {c.green}; font-weight: 600; }}
 """
 
 
+def _caret_file(down: bool, colour: str) -> str:
+    """A sort caret as a PNG on disk, for the header's stylesheet.
+
+    A stylesheet can only take an image by file name, and Qt draws no arrow
+    at all once the subcontrol is moved without one. PNG, not SVG, because a
+    stylesheet image goes through Qt's image plugins and PNG needs none.
+    Returns "" if the file cannot be written; the header then shows no caret,
+    which is ugly but not broken.
+    """
+    name = f"sitekeeper-caret-{'down' if down else 'up'}-{colour.lstrip('#')}.png"
+    path = os.path.join(tempfile.gettempdir(), name)
+    if not os.path.exists(path):
+        scale = 2
+        pixmap = QPixmap(9 * scale, 6 * scale)
+        pixmap.fill(QColor(0, 0, 0, 0))
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor(colour))
+        pen.setWidthF(1.6 * scale)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        top, bottom = 1.2 * scale, 4.8 * scale
+        tip, wing = (bottom, top) if down else (top, bottom)
+        painter.drawPolyline([
+            QPointF(1.2 * scale, wing), QPointF(4.5 * scale, tip),
+            QPointF(7.8 * scale, wing),
+        ])
+        painter.end()
+        if not pixmap.save(path, "PNG"):
+            return ""
+    return path.replace("\\", "/")
+
+
 def pane_stylesheet(dark: bool) -> str:
     """The file-manager panes: listing tables and their path bars."""
     c = palette(dark)
+    # Descending (newest first) draws the down-arrow: a caret pointing down.
+    up_caret = _caret_file(False, c.text_dim)
+    down_caret = _caret_file(True, c.text_dim)
     return f"""
+/* Each pane is one card: its own header row (name, navigation, path,
+   filter), the listing, and a footer that says what is here or what is
+   picked. Three stacked strips of chrome per pane used to sit above every
+   listing; this is one. The card you are working in carries the action
+   colour on its edge, and so do its selected rows - the pane your keys and
+   buttons act on is the blue one. */
+QFrame#panecard {{
+    background: {c.panel};
+    border: 1px solid {c.border_soft};
+    border-radius: 10px;
+}}
+QFrame#panecard[active="true"] {{ border-color: {c.primary}; }}
+QWidget#panehead {{
+    background: transparent;
+    border-bottom: 1px solid {c.border_soft};
+}}
+QWidget#panefoot {{
+    background: transparent;
+    border-top: 1px solid {c.border_soft};
+}}
+QWidget#panehead QLabel, QWidget#panefoot QLabel {{ background: transparent; }}
+QLabel#footstatus {{ background: transparent; color: {c.text_faint}; }}
+QWidget#panefoot QLabel {{ color: {c.text_faint}; font-size: 11px; }}
+QWidget#panefoot QLabel#selinfo {{ color: {c.text_dim}; }}
+QLabel#panedot {{
+    background: {c.border};
+    border-radius: 3px;
+    min-width: 6px; max-width: 6px;
+    min-height: 6px; max-height: 6px;
+}}
+QLabel#panedot[active="true"] {{ background: {c.primary}; }}
+QToolButton#panetitle {{
+    color: {c.text_dim};
+    font-weight: 600;
+    padding: 3px 6px;
+}}
+QToolButton#panetitle[active="true"] {{ color: {c.text}; }}
 QTableWidget {{
     background: {c.panel};
     alternate-background-color: {c.panel};
     color: {c.text};
-    border: 1px solid {c.border_soft};
-    border-radius: 10px;
+    border: 0;
+    border-radius: 0;
     selection-background-color: {c.selection};
     selection-color: {c.text};
+}}
+QTableWidget::item {{ padding: 0 6px; border: 0; }}
+QTableWidget::item:hover {{ background: {c.panel_alt}; }}
+QTableWidget::item:selected {{ background: {c.selection}; color: {c.text}; }}
+QTableWidget[active="true"]::item:selected {{
+    background: {c.primary_tint};
+    color: {c.text};
 }}
 QHeaderView::section {{
     background: {c.panel};
@@ -1204,8 +1455,19 @@ QHeaderView::section {{
     border: 0;
     border-bottom: 1px solid {c.border_soft};
     padding: 6px 6px;
-    font-weight: 600;
+    font-weight: 500;
 }}
+/* The sort caret sits above the heading, as Explorer draws it: at the right
+   edge it ran into "Modified", whose text is right-aligned with its dates. */
+QHeaderView::up-arrow, QHeaderView::down-arrow {{
+    subcontrol-origin: padding;
+    subcontrol-position: top center;
+    width: 9px;
+    height: 6px;
+    top: 2px;
+}}
+QHeaderView::up-arrow {{ image: url("{up_caret}"); }}
+QHeaderView::down-arrow {{ image: url("{down_caret}"); }}
 QLineEdit {{
     background: {c.panel_alt};
     color: {c.text};
@@ -1222,26 +1484,34 @@ QWidget#notice {{
 }}
 QWidget#notice QLabel {{ background: transparent; color: {c.text}; }}
 QWidget#notice QCheckBox {{ background: transparent; color: {c.text_dim}; }}
+/* The path sits in the pane's header row, so it has no box of its own. Blue
+   used to mark the server side here; blue now marks the pane you are in,
+   so the server side is told apart by its name alone - except on
+   production, where the edge is red, because "which pane is live?" should
+   not depend on reading anything. */
+/* The gap between the two cards is a gutter, not a line: the splitter's
+   handle is there to be dragged, and only says so when hovered. */
+QSplitter#panesplit::handle {{ background: transparent; }}
+QSplitter#panesplit::handle:hover {{ background: {c.border_soft}; }}
 QWidget#pathbar {{
-    background: {c.panel_alt};
-    border: 1px solid {c.border_soft};
+    background: transparent;
+    border: 1px solid transparent;
     border-radius: 6px;
 }}
-/* The server side carries the same colour as the button that sends things
-   there, so the loud thing in the corner and the place it aims at are
-   visibly one pair - and on a production connection that edge is the red
-   one instead, because the answer to "which pane is live?" should not
-   depend on reading anything. */
-QWidget#pathbar[side="remote"] {{ border-left: 3px solid {c.primary}; }}
-QWidget#pathbar[side="remote"][live="true"] {{ border-left: 3px solid {c.red}; }}
+QWidget#pathbar[side="remote"][live="true"] {{
+    border-left: 3px solid {c.red};
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+}}
 QWidget#pathbar QToolButton {{
     background: transparent;
-    color: {c.text};
+    color: {c.text_dim};
     border: 0;
     border-radius: 5px;
     padding: 2px 5px;
 }}
-QWidget#pathbar QToolButton:hover {{ background: {c.card}; color: {c.accent}; }}
+QWidget#pathbar QToolButton#crumbnow {{ color: {c.text}; font-weight: 600; }}
+QWidget#pathbar QToolButton:hover {{ background: {c.chip_hover}; color: {c.text}; }}
 QWidget#pathbar QLabel {{
     background: transparent;
     color: {c.text_faint};

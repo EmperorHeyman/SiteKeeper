@@ -115,11 +115,15 @@ launch - see [Upgrading from MySQL Runner](#upgrading-from-mysql-runner).</sub>
     the panes.
   - **One obvious action at a time** - Upload and Download sit in the same place always,
     and whichever pane you are working in decides which of them is *the* action: that one
-    is filled blue and says what pressing it would do ("▲ Upload 12", with the destination
-    named), the other stays quiet. The server pane carries the same blue on its edge, so
-    the button and the folder it feeds are visibly a pair - red instead on a production
-    connection. A pill in the corner is amber while connecting, green when connected, red
-    when not.
+    is filled blue and says what pressing it would do ("Upload 12 to shop", naming the
+    folder things land in), the other stays quiet. The pane you are working in carries the
+    same blue on its edge and on its selected rows, so the button and what it acts on are
+    visibly a pair; a production server's path is edged in red. A dot in the corner is
+    amber while connecting, green when connected, red when not.
+  - **Quiet columns** - Size and Modified line up on the right, dates read "Today 09:12" or
+    "3 Dec 21:11" (the full timestamp is on hover), and a folder shows a size only once it
+    has been measured. The comparison column appears with a comparison's verdicts, and
+    permissions are a right-click on the column headings away.
   - **"Start here next time"** - right-click any folder in either pane to make it where
     this connection opens. The two sides are remembered separately.
   - **A controllable queue** - pause and resume mid-file, cancel one item or all of them,
@@ -310,7 +314,8 @@ to have the key sealed to your Windows account instead. Then:
 1. Click **Add**, pick the connection **type** (phpMyAdmin, MySQL, Microsoft SQL Server,
    SFTP, FTP, FTPS) and
    fill in the fields it asks for. Optionally set a group, environment level and startup SQL.
-2. Double-click the connection (or select it and press **Connect**) to open it.
+2. Double-click the connection (or select it and press **Enter**) to open it. Edit,
+   Delete, Test and the rest are on its right-click menu.
 3. Use **File → Export / Import** to move your connections between machines.
 
 ---

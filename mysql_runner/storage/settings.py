@@ -89,6 +89,10 @@ class Settings:
     ignore_defaults: bool = True
     # Walk folders to show their real size and newest content date.
     folder_stats: bool = True
+    # The permissions column in the file panes. Off by default: on most
+    # sites it reads 644/755 on every row, and it is a right-click on the
+    # column headings away when it matters.
+    show_permissions: bool = False
     # Compare synced folders by content rather than by size and timestamp.
     # A local timestamp only means "when this content was written" until git
     # touches the file: a clone, a pull or a checkout stamps everything it
@@ -166,6 +170,7 @@ class Settings:
             use_ignore_rules=bool(data.get("use_ignore_rules", True)),
             ignore_defaults=bool(data.get("ignore_defaults", True)),
             folder_stats=bool(data.get("folder_stats", True)),
+            show_permissions=bool(data.get("show_permissions", False)),
             sync_compare_hashes=bool(data.get("sync_compare_hashes", True)),
             mirror_navigation=bool(data.get("mirror_navigation", False)),
             production_guard=bool(data.get("production_guard", True)),

@@ -13,13 +13,16 @@ import re
 import threading
 import time
 
-from PyQt6.QtCore import QSize, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QColor,
     QDesktopServices,
+    QFont,
+    QFontMetrics,
     QGuiApplication,
     QKeySequence,
+    QPainter,
     QShortcut,
 )
 from PyQt6.QtWidgets import (
@@ -36,6 +39,7 @@ from PyQt6.QtWidgets import (
     QProgressDialog,
     QPushButton,
     QSplitter,
+    QStyledItemDelegate,
     QTabBar,
     QTabWidget,
     QToolButton,
@@ -123,6 +127,8 @@ _CATEGORY_ORDER = {
 #: Where a heading keeps the category name it stands for, so a drop can
 #: tell which group the row landed in.
 _GROUP_ROLE = Qt.ItemDataRole.UserRole + 1
+#: A connection row's protocol, painted as a badge at the right of the row.
+_BADGE_ROLE = Qt.ItemDataRole.UserRole + 2
 
 #: Width of the collapsed sidebar rail, in pixels.
 _RAIL_WIDTH = 30
@@ -140,6 +146,52 @@ _KIND_BADGES = {
     ConnectionKind.SFTP: "sftp",
     ConnectionKind.SSH: "ssh",
 }
+
+
+class _ConnectionDelegate(QStyledItemDelegate):
+    """Paints a connection row's protocol badge, and a dot when it is open.
+
+    The protocol used to be typed onto the name ("robee  ·  sftp"), which
+    spent a narrow sidebar's width on a suffix and cut the names that were
+    actually being looked for. A small badge at the right edge says the same
+    in less room, and lines up down the list so it can be scanned. The green
+    dot beside it marks a connection that already has a tab open.
+    """
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(window)
+        self._window = window
+
+    def paint(self, painter, option, index) -> None:  # noqa: D102
+        super().paint(painter, option, index)
+        badge = index.data(_BADGE_ROLE)
+        if not badge:
+            return
+        c = theme.palette(self._window._settings.dark_mode)
+        font = QFont(option.font)
+        font.setPixelSize(9)
+        font.setBold(True)
+        metrics = QFontMetrics(font)
+        width = max(30, metrics.horizontalAdvance(badge) + 10)
+        height = 15
+        rect = option.rect
+        left = rect.right() - 12 - width
+        top = rect.center().y() - height / 2 + 0.5
+        box = QRectF(left, top, width, height)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QColor(c.border))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), 4, 4)
+        painter.setFont(font)
+        painter.setPen(QColor(c.text_dim))
+        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, badge)
+        profile_id = index.data(Qt.ItemDataRole.UserRole)
+        if profile_id and str(profile_id) in self._window._open_profile_ids():
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(c.green))
+            painter.drawEllipse(QRectF(left - 13, rect.center().y() - 3, 7, 7))
+        painter.restore()
 
 
 class MainWindow(QMainWindow):
@@ -255,24 +307,37 @@ class MainWindow(QMainWindow):
         sidebar_layout.setContentsMargins(8, 8, 8, 8)
         sidebar_layout.setSpacing(6)
 
+        #: (widget, icon name) for the sidebar's line icons, re-tinted with
+        #: the theme by _apply_dark_mode_to_tabs.
+        self._sidebar_icons: list[tuple[object, str]] = []
+        dark = self._settings.dark_mode
+
         header = QHBoxLayout()
+        header.setContentsMargins(6, 2, 0, 0)
         title = QLabel("Connections")
         title.setObjectName("title")
         collapse = QToolButton()
-        collapse.setIcon(theme.nav_icon("back", self._settings.dark_mode))
-        collapse.setIconSize(QSize(14, 14))
+        collapse.setIcon(theme.line_icon("sidebar", dark))
+        collapse.setIconSize(QSize(16, 16))
         collapse.setToolTip("Collapse the sidebar (Ctrl+B)")
         collapse.setAutoRaise(True)
-        collapse.setFixedSize(24, 22)
+        collapse.setFixedSize(28, 28)
         collapse.clicked.connect(lambda: self._set_sidebar_collapsed(True))
+        self._sidebar_icons.append((collapse, "sidebar"))
         header.addWidget(title)
         header.addStretch(1)
         header.addWidget(collapse)
         sidebar_layout.addLayout(header)
 
         self._search = QLineEdit()
-        self._search.setPlaceholderText("Search servers…")
+        self._search.setPlaceholderText("Search connections")
+        self._search.setToolTip("Matches names, hosts and protocols")
         self._search.setClearButtonEnabled(True)
+        search_icon = self._search.addAction(
+            theme.line_icon("search", dark, size=14),
+            QLineEdit.ActionPosition.LeadingPosition,
+        )
+        self._sidebar_icons.append((search_icon, "search"))
         self._search.textChanged.connect(self._apply_filter)
         sidebar_layout.addWidget(self._search)
 
@@ -301,64 +366,57 @@ class MainWindow(QMainWindow):
         self._tree.viewport().setAcceptDrops(True)
         self._tree.setDropIndicatorShown(True)
         self._tree.model().rowsMoved.connect(self._on_rows_moved)
-        self._tree.itemDoubleClicked.connect(self._on_item_activated)
+        # Activated is a double-click *and* Enter, which is what makes the
+        # list itself the way to connect. (Double-click is not also wired:
+        # on Windows that would open two tabs.)
+        self._tree.itemActivated.connect(self._on_item_activated)
+        self._tree.setItemDelegate(_ConnectionDelegate(self))
         self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tree.customContextMenuRequested.connect(self._on_tree_menu)
         sidebar_layout.addWidget(self._tree)
 
-        # Six identical buttons in three rows said that opening a
-        # connection - the entire purpose of this list - was exactly as
-        # important as locking the vault. Connect leads, and the three that
-        # need something selected say so by going quiet until it is.
-        self._connect_btn = QPushButton("Connect")
-        self._connect_btn.setObjectName("primary")
-        self._connect_btn.setToolTip("Open the selected connection (Enter)")
-        self._connect_btn.clicked.connect(self._on_connect)
-        sidebar_layout.addWidget(self._connect_btn)
-
-        button_row = QHBoxLayout()
-        button_row.setSpacing(4)
-        add_btn = QPushButton("Add")
-        self._edit_btn = QPushButton("Edit")
-        self._delete_btn = QPushButton("Delete")
-        self._delete_btn.setObjectName("danger")
-        add_btn.clicked.connect(self._on_add)
-        self._edit_btn.clicked.connect(self._on_edit)
-        self._delete_btn.clicked.connect(self._on_delete)
-        button_row.addWidget(add_btn)
-        button_row.addWidget(self._edit_btn)
-        button_row.addWidget(self._delete_btn)
-        sidebar_layout.addLayout(button_row)
-
+        # Six buttons in three rows sat under the list, one of them a large
+        # blue Connect. The list is the control: double-click or Enter opens
+        # a connection, and Edit, Delete, Test and the rest are on its
+        # right-click menu, where they apply to the row you clicked. What is
+        # left down here is what does not belong to any one row.
         bottom_row = QHBoxLayout()
         bottom_row.setSpacing(4)
-        settings_btn = QPushButton("Settings…")
-        settings_btn.clicked.connect(self._open_settings)
-        lock_btn = QPushButton("Lock")
-        lock_btn.clicked.connect(self._on_lock_clicked)
-        bottom_row.addWidget(settings_btn)
-        bottom_row.addWidget(lock_btn)
+        add_btn = QPushButton("New connection")
+        add_btn.setToolTip("Add a connection (more ways in File)")
+        add_btn.setIcon(theme.line_icon("plus", dark))
+        add_btn.setIconSize(QSize(15, 15))
+        add_btn.clicked.connect(self._on_add)
+        self._sidebar_icons.append((add_btn, "plus"))
+        bottom_row.addWidget(add_btn, 1)
+        for name, tip, slot in (
+            ("settings", "Settings", self._open_settings),
+            ("lock", "Lock - ask for the master password again", self._on_lock_clicked),
+        ):
+            button = QToolButton()
+            button.setIcon(theme.line_icon(name, dark))
+            button.setIconSize(QSize(16, 16))
+            button.setToolTip(tip)
+            button.setAutoRaise(True)
+            button.setFixedSize(32, 32)
+            button.clicked.connect(slot)
+            self._sidebar_icons.append((button, name))
+            bottom_row.addWidget(button)
         sidebar_layout.addLayout(bottom_row)
-
-        self._tree.itemSelectionChanged.connect(self._refresh_sidebar_actions)
-        self._refresh_sidebar_actions()
         return self._sidebar
 
-    def _refresh_sidebar_actions(self) -> None:
-        """Only offer what the current selection can actually do."""
-        chosen = self._selected_profile() is not None
-        for button, empty in (
-            (self._connect_btn, "Pick a connection in the list first"),
-            (self._edit_btn, "Pick a connection to edit"),
-            (self._delete_btn, "Pick a connection to delete"),
-        ):
-            button.setEnabled(chosen)
-            if not chosen:
-                button.setToolTip(empty)
-        if chosen:
-            self._connect_btn.setToolTip("Open the selected connection (Enter)")
-            self._edit_btn.setToolTip("Change this connection's settings")
-            self._delete_btn.setToolTip("Forget this connection")
+    def _open_profile_ids(self) -> set[str]:
+        """Connections that have a tab open, for the sidebar's dots."""
+        found: set[str] = set()
+        for _pane, _index, widget in self._all_tabs():
+            profile = getattr(widget, "server_profile", None)
+            profile_id = getattr(profile, "id", None)
+            if profile_id:
+                found.add(str(profile_id))
+        return found
+
+    def _refresh_open_marks(self) -> None:
+        self._tree.viewport().update()
 
     def _build_rail(self) -> QWidget:
         """The slim strip shown while the sidebar is collapsed."""
@@ -370,8 +428,9 @@ class MainWindow(QMainWindow):
         rail_layout.setSpacing(6)
 
         expand = QToolButton()
-        expand.setIcon(theme.nav_icon("forward", self._settings.dark_mode))
-        expand.setIconSize(QSize(14, 14))
+        expand.setIcon(theme.line_icon("sidebar", self._settings.dark_mode))
+        expand.setIconSize(QSize(16, 16))
+        self._sidebar_icons.append((expand, "sidebar"))
         expand.setToolTip("Show the sidebar (Ctrl+B)")
         expand.setAutoRaise(True)
         expand.setFixedSize(_RAIL_WIDTH - 6, 22)
@@ -662,10 +721,9 @@ class MainWindow(QMainWindow):
             parent.setExpanded(True)
             for profile in profiles:
                 badge = _KIND_BADGES.get(profile.kind)
-                label = (
-                    f"{profile.label}  ·  {badge}" if badge else profile.label
-                )
-                item = QTreeWidgetItem([label])
+                item = QTreeWidgetItem([profile.label])
+                if badge:
+                    item.setData(0, _BADGE_ROLE, badge.upper())
                 item.setFlags(
                     Qt.ItemFlag.ItemIsEnabled
                     | Qt.ItemFlag.ItemIsSelectable
@@ -726,7 +784,8 @@ class MainWindow(QMainWindow):
             visible_children = 0
             for j in range(group.childCount()):
                 child = group.child(j)
-                haystack = f"{child.text(0)} {child.toolTip(0)}".lower()
+                badge = child.data(0, _BADGE_ROLE) or ""
+                haystack = f"{child.text(0)} {badge} {child.toolTip(0)}".lower()
                 match = group_matches or needle in haystack
                 child.setHidden(bool(needle) and not match)
                 if not child.isHidden():
@@ -1217,7 +1276,11 @@ class MainWindow(QMainWindow):
         )
 
     # ----- connecting ----------------------------------------------------
-    def _on_item_activated(self, _item: QTreeWidgetItem) -> None:
+    def _on_item_activated(self, item: QTreeWidgetItem) -> None:
+        # A heading is activated too (double-click, Enter); it is not a
+        # connection, and must not open whichever one was picked before.
+        if item is None or not item.data(0, Qt.ItemDataRole.UserRole):
+            return
         self._on_connect()
 
     def _on_connect(self) -> None:
@@ -1430,6 +1493,8 @@ class MainWindow(QMainWindow):
         self._connect_tab_signals(tab)
 
     def _connect_tab_signals(self, tab: QWidget) -> None:
+        # Every new tab passes through here: the sidebar's open dots follow.
+        self._refresh_open_marks()
         if hasattr(tab, "status_message"):
             tab.status_message.connect(self._on_tab_status)
         if hasattr(tab, "title_changed"):
@@ -1540,6 +1605,7 @@ class MainWindow(QMainWindow):
         if engine_profile is not None:
             self._release_profile(engine_profile)
         widget.deleteLater()
+        self._refresh_open_marks()
 
     # ----- engine profile lifetime --------------------------------------
     def _register_profile(self, profile) -> None:
@@ -1623,6 +1689,9 @@ class MainWindow(QMainWindow):
             application.setStyleSheet(theme.app_stylesheet(enabled))
         # Painted icons carry the old theme's colours; draw them afresh.
         self._refresh_server_list()
+        for widget, name in getattr(self, "_sidebar_icons", ()):
+            size = 14 if name == "search" else 16
+            widget.setIcon(theme.line_icon(name, enabled, size=size))
         for pane, index, widget in self._all_tabs():
             profile = getattr(widget, "server_profile", None)
             if isinstance(profile, ServerProfile):

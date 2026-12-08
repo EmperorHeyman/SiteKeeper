@@ -6,6 +6,30 @@ All notable changes to Sitekeeper are documented here. This project follows
 
 ## [Unreleased]
 
+### Changed
+- **A calmer main window.** Each file pane is one card - its name, back /
+  forward / up, the path, the filter and refresh share a single row, and a
+  footer says what is here and what is picked - instead of three strips of
+  chrome. The pane you are working in has a blue edge and blue selected rows.
+  Bar buttons are quiet, with line icons; the only filled button is the
+  transfer on offer, which names where things will land (*Upload 2 to hr*).
+  *Delete* moved into *More* (Del still works), and the status line shares the
+  footer row - click it for the whole message when it is cut short. The
+  connection state is a coloured dot rather than a pill.
+- **Quieter listings.** 30 px rows; sizes and dates aligned right; dates read
+  *Today 09:12*, *Yesterday 23:39*, *3 Dec 21:11* (the full timestamp is on
+  hover); a folder shows a size only once it has been measured, instead of the
+  4.0 KB every server reports for a directory. The comparison column appears
+  with a comparison's verdicts, and permissions are hidden until you turn them
+  on with a right-click on the column headings (remembered).
+- **The connection list.** The protocol is a small badge at the right of each
+  row instead of a suffix on the name, and a green dot marks connections with
+  a tab open. Double-click or Enter connects; Edit, Delete, Test and the rest
+  are on the right-click menu, which leaves *New connection*, Settings and
+  Lock below the list.
+- Small grey text is brighter (it fell short of 4.5:1 contrast), and the blue
+  of the main action is a shade deeper so its white label reads at 4.6:1.
+
 ## [1.16.5] - 2026-12-07
 
 ### Changed
