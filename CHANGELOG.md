@@ -6,7 +6,47 @@ All notable changes to Sitekeeper are documented here. This project follows
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-08
+
+### Added
+- **Share one connection.** Right-click a connection ▸ *Export…* opens a list
+  of every connection with just that one ticked (*File ▸ Export
+  connections…* ticks all of them, a group heading ticks its group). Jump
+  hosts a ticked connection goes through come along and are named.
+  *Include passwords* is off by default: the file is then plain text with no
+  password, key file path, local folder or password inside a phpMyAdmin
+  address in it - the one to give a colleague. Ticked, the file is encrypted
+  with a passphrase, asked for twice, exactly as before. Importing asks for a
+  passphrase only when the file has one. Sitekeeper 1.16.5 and older cannot
+  read the password-free file; encrypted files work everywhere.
+- **Copy connection link.** On a connection's right-click menu: copies
+  `sftp://user@host/path` without the password, which *File ▸ Add from a
+  connection string…* turns back into a connection.
+- **Letting go of a selection.** Esc in a listing unselects, and each pane
+  shows *Clear* beside what is picked - a long listing has no empty row left
+  to click into.
+
 ### Changed
+- **The transfer queue opens by itself** for every transfer you start (it
+  used to wait for two files or more), and folds away a few seconds after one
+  that went through cleanly - unless you opened or closed it yourself.
+  Uploads from saves in a synced folder only open it when one fails.
+- **Watch is folded into synced folders.** The *Watch* switch, its *Changes*
+  list and the *Upload files as soon as you save them* setting are gone:
+  *Sync ▾ ▸ Keep in sync ▸ On save* does the same job and is remembered.
+  *Mirror* moved from the bar to *Settings ▸ Behaviour*, and *Undo replace*
+  is the first entry of the *History* menu when there is something to put
+  back (Ctrl+Z still works).
+- **A shorter Sync menu.** It lists only what applies: *Sync "folder" now*,
+  *Compare*, and *Keep in sync* - Off, On save, On git commit (inside a
+  repository), Include subfolders and Forget this folder. Git entries appear
+  when there is a commit or a repository to act on, and the synced folders,
+  *Sync all*, *Manage synced folders…* and *Sync activity…* share one
+  submenu.
+- **Right-click menus leave out what cannot apply** instead of greying it
+  out. On the server side, Permissions, Link target, Digest, Archive, Unpack,
+  Search, Disk usage, the shell and opening the folder in your editor over
+  SSH sit under *On the server*.
 - **A calmer main window.** Each file pane is one card - its name, back /
   forward / up, the path, the filter and refresh share a single row, and a
   footer says what is here and what is picked - instead of three strips of
@@ -29,6 +69,14 @@ All notable changes to Sitekeeper are documented here. This project follows
   Lock below the list.
 - Small grey text is brighter (it fell short of 4.5:1 contrast), and the blue
   of the main action is a shade deeper so its white label reads at 4.6:1.
+
+### Fixed
+- **Importing your own export no longer duplicates connections' ids.**
+  Imported connections get ids of their own (jump links inside the file are
+  kept), so deleting the copy no longer deletes the original too.
+- A password typed into a phpMyAdmin address (`https://user:secret@host/`)
+  is no longer passed on by connection strings or the URL-list export when
+  passwords are left out.
 
 ## [1.16.5] - 2026-12-07
 
