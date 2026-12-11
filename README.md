@@ -365,6 +365,7 @@ Writing, once **Upload files and create folders** is ticked:
 | `copy_remote` | `cp -a` on the server; on plain FTP a single file goes by way of this machine and the answer says so |
 | `symlink_remote` | Point a name at another path - often the whole of a fix. SFTP only; refuses to replace a real file |
 | `undo_remote_change` | Put one file back from a restore point |
+| `run_query_via_web` | **SQL on a host with files and no shell.** Puts a one-shot PHP file with a random name in a folder *the agent picks* (`web_dir`, so a root `.htaccess` that blocks unknown scripts can be stepped around), calls it once at `web_url` with the token and the SQL in the POST body, and the file deletes itself as it answers - the tool deletes it too and checks. The login comes from the site's own config (`config_file`: `.env`, `wp-config.php`, `.neon`, `.ini`, read by PHP on the server, so the password never travels) or a stored MySQL/phpMyAdmin profile (`db_profile`, https only). A 403, a 404, a page of the site or PHP source coming back each get named, with the advice to try another folder. Statements that change data also need **Run SQL that changes data** |
 | `run_command` | One shell command, its output and exit status (its own tick: **Run commands on the server**) |
 | `delete_remote` | The destructive one: a directory goes recursively (its own tick: **Delete files and folders**) |
 

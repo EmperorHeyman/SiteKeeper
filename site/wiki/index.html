@@ -2378,6 +2378,7 @@ python main.py</code></pre>
         <tr><td><code>copy_remote</code></td><td><code>cp -a</code> on the server</td></tr>
         <tr><td><code>symlink_remote</code></td><td>Point a name at another path. SFTP only; refuses to replace a real file</td></tr>
         <tr><td><code>undo_remote_change</code></td><td>Put one file back from a restore point</td></tr>
+        <tr><td><code>run_query_via_web</code></td><td>SQL on a host that gives files but no shell. A one-shot PHP file with a random name goes into a folder the agent picks, is called once over HTTPS with the token and SQL in the POST body, and deletes itself as it answers. The database login is read on the server from the site's own config (<code>.env</code>, <code>wp-config.php</code>, <code>.neon</code>), so the password never travels - or comes from a stored MySQL/phpMyAdmin profile. When an <code>.htaccess</code> blocks the file, the answer says so and another folder can be tried. Changing data also needs <strong>Run SQL that changes data</strong></td></tr>
         <tr><td><code>run_command</code></td><td>One shell command, its output and exit status</td></tr>
         <tr><td><code>delete_remote</code></td><td>The destructive one: a directory goes recursively</td></tr>
       </tbody>
@@ -2438,6 +2439,7 @@ python main.py</code></pre>
         <tr><td><code>copy_remote</code></td><td><code>cp -a</code> na serveru</td></tr>
         <tr><td><code>symlink_remote</code></td><td>Nasměruje název na jinou cestu. Jen SFTP; skutečný soubor odmítne nahradit</td></tr>
         <tr><td><code>undo_remote_change</code></td><td>Vrátí jeden soubor z bodu obnovy</td></tr>
+        <tr><td><code>run_query_via_web</code></td><td>SQL na hostingu, který dává soubory, ale žádný shell. Jednorázový PHP soubor s náhodným jménem se nahraje do složky, kterou zvolí agent, jednou se zavolá přes HTTPS s tokenem a SQL v těle POST požadavku a při odpovědi sám sebe smaže. Přihlášení k databázi se čte přímo na serveru z vlastní konfigurace webu (<code>.env</code>, <code>wp-config.php</code>, <code>.neon</code>), takže heslo nikam necestuje - nebo z uloženého profilu MySQL/phpMyAdmin. Když soubor zablokuje <code>.htaccess</code>, odpověď to řekne a dá se zkusit jiná složka. Změna dat navíc vyžaduje <strong>Run SQL that changes data</strong></td></tr>
         <tr><td><code>run_command</code></td><td>Jeden příkaz shellu, jeho výstup a návratový kód</td></tr>
         <tr><td><code>delete_remote</code></td><td>Ten destruktivní: adresář se maže rekurzivně</td></tr>
       </tbody>

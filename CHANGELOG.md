@@ -6,6 +6,24 @@ All notable changes to Sitekeeper are documented here. This project follows
 
 ## [Unreleased]
 
+### Added
+- **`run_query_via_web`: SQL on hosts that only give you files.** For an SFTP/FTP
+  account with no shell, where neither `run_query` nor its `via=` can reach a
+  database that listens on localhost. The tool puts a one-shot PHP file with a
+  random name into a folder the agent chooses (`web_dir`), so a root `.htaccess`
+  that refuses unknown scripts can be stepped around, and calls it once at
+  `web_url`. The token and the SQL travel in the POST body, never the URL, and
+  the SQL is base64-encoded so a hosting firewall does not take it for an attack.
+  The file deletes itself as it answers and refuses anything after ten minutes;
+  the tool deletes it again and checks that it is gone. The database login is
+  read on the server from the site's own config (`.env`, `wp-config.php`,
+  `.neon`, `.ini`, `DATABASE_URL`), so the password never travels, or comes from
+  a stored MySQL/phpMyAdmin profile over HTTPS only. Output is mysql-client
+  style, as `run_query` gives. A 403, a 404, a page of the site or PHP source
+  coming back each get named, with the advice to try another folder. Needs
+  *Upload files and create folders*; statements that change data also need
+  *Run SQL that changes data*.
+
 ## [1.17.0] - 2026-12-08
 
 ### Added

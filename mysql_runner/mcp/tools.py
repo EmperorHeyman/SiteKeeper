@@ -49,6 +49,8 @@ import tempfile
 from dataclasses import replace
 
 from mysql_runner.mcp.policy import LivePolicy, McpPolicy
+from mysql_runner.mcp.webbridge import DEFAULT_TIMEOUT as DEFAULT_WEB_TIMEOUT
+from mysql_runner.mcp.webbridge import MAX_TIMEOUT as MAX_WEB_TIMEOUT
 from mysql_runner.storage.models import ConnectionKind, Environment, ServerProfile
 from mysql_runner.transfer import (
     backends,
@@ -1957,7 +1959,8 @@ def run_query(access: AppAccess, args: dict) -> str:
             "the same server and the query will run through that server's "
             "own command-line client using these credentials - which is the "
             "way in when the database only listens on localhost, as a shared "
-            "host's does. "
+            "host's does. A host with no shell at all can still run it through "
+            "a one-shot PHP file: run_query_via_web. "
             + (f"Database profiles available: {', '.join(sql_labels)}."
                if sql_labels else "No database profiles are stored.")
         )
@@ -2047,7 +2050,13 @@ def _query_through_server(
     into the conversation - which is the one thing this server does not do.
     """
     host_profile = access.profile(via)
-    fs = access.shell(host_profile)
+    try:
+        fs = access.shell(host_profile)
+    except ToolError as exc:
+        raise ToolError(
+            f"{exc} Without a shell, run_query_via_web runs the SQL through a "
+            f"one-shot PHP file on the site {host_profile.label} serves instead."
+        ) from exc
     access.guard(host_profile, "Running commands on a server", "allow_exec")
     if writes:
         access.guard(profile, "SQL that changes data", "allow_sql_write")
@@ -2139,6 +2148,288 @@ def _mysql_noise(stderr: str) -> str:
         if line.strip() and "using a password" not in line.casefold()
     ]
     return "; ".join(kept[:3])
+
+
+#: What config_keys may name, and the spellings a caller is likely to use.
+_BRIDGE_FIELDS = {
+    "host": "host", "db_host": "host",
+    "port": "port",
+    "name": "name", "database": "name", "db": "name", "dbname": "name",
+    "user": "user", "username": "user",
+    "pass": "pass", "password": "pass",
+    "url": "url", "dsn": "url",
+}
+
+
+def run_query_via_web(access: AppAccess, args: dict) -> str:
+    """SQL through a one-shot PHP file, for hosts with files but no shell.
+
+    ``mcp/webbridge.py`` has the file itself and the reasons for its shape.
+    What is decided here is who may do it. Putting the file there is an
+    upload, so it needs "Upload files and create folders" on that connection;
+    a statement that changes data needs "Run SQL that changes data" as it
+    would anywhere; both respect PRODUCTION. Taking the file away again is
+    not a delete in that sense - it removes only what this call put there a
+    moment earlier - so it needs nothing more.
+
+    The folder is the caller's to choose because it has to be: whether a
+    site's .htaccess lets an unknown .php run, in its root or anywhere else,
+    is visible only to someone looking at that site.
+    """
+    from urllib.parse import urlsplit
+
+    from mysql_runner.db.sqlsplit import split_statements
+    from mysql_runner.mcp import webbridge
+
+    profile = access.profile(str(args.get("profile", "")))
+    if not profile.kind.is_transfer:
+        raise ToolError(
+            f"{profile.label} is a {profile.kind.value} profile. Name the "
+            "SFTP or FTP profile of the site the file goes on; a database "
+            "profile can supply the login as db_profile."
+        )
+    sql = str(args.get("sql", "")).strip()
+    if not sql:
+        raise ToolError("Say what to run (sql).")
+    statements = [
+        statement.sql.strip()
+        for statement in split_statements(sql)
+        for _ in range(max(1, statement.repeat))
+        if statement.sql.strip()
+    ]
+    if not statements:
+        raise ToolError("No statement found in that SQL.")
+    writes = any(
+        s.split(None, 1)[0].casefold() not in READ_ONLY_SQL for s in statements
+    )
+
+    web_dir = str(args.get("web_dir", "")).strip()
+    web_url = str(args.get("web_url", "")).strip()
+    if not web_dir or not web_url:
+        raise ToolError(
+            "Say where the file goes: web_dir is a folder on "
+            f"{profile.label} that the site serves and runs PHP in, and "
+            "web_url is that same folder's public address."
+        )
+    web_dir = "/" + web_dir.strip("/") if web_dir.strip("/") else "/"
+    parts = urlsplit(web_url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ToolError(
+            f"web_url must be an http:// or https:// address, not {web_url!r}."
+        )
+    base_url = f"{parts.scheme}://{parts.netloc}{parts.path.rstrip('/')}"
+
+    config_file = str(args.get("config_file", "")).strip()
+    db_ref = str(args.get("db_profile", "")).strip()
+    if bool(config_file) == bool(db_ref):
+        raise ToolError(
+            "Say where the database login comes from - one of: config_file, "
+            "the site's own config on that server (.env, wp-config.php, a "
+            ".neon or .ini), read there by PHP so the password never travels; "
+            "or db_profile, a stored MySQL or phpMyAdmin profile, whose "
+            "password is then sent to the file over HTTPS."
+        )
+    keys: dict[str, str] = {}
+    for given, key in dict(args.get("config_keys") or {}).items():
+        field = _BRIDGE_FIELDS.get(str(given).strip().casefold())
+        if field is None:
+            raise ToolError(
+                f"config_keys does not know {given!r}; it takes host, port, "
+                "database, user, password and url."
+            )
+        keys[field] = str(key).strip()
+    verify_tls = args.get("verify_tls", True) is not False
+    try:
+        timeout = float(args.get("timeout") or webbridge.DEFAULT_TIMEOUT)
+    except (TypeError, ValueError):
+        timeout = webbridge.DEFAULT_TIMEOUT
+    timeout = min(max(timeout, 5.0), webbridge.MAX_TIMEOUT)
+
+    access.guard(profile, "Putting a one-shot SQL file on the server", "allow_write")
+    if writes:
+        access.guard(profile, "SQL that changes data", "allow_sql_write")
+    credentials = None
+    if db_ref:
+        db_profile = access.profile(db_ref)
+        if db_profile.kind not in (ConnectionKind.MYSQL, ConnectionKind.PHPMYADMIN):
+            raise ToolError(
+                f"{db_profile.label} is a {db_profile.kind.value} profile; "
+                "db_profile takes a MySQL or phpMyAdmin one."
+            )
+        if writes:
+            access.guard(db_profile, "SQL that changes data", "allow_sql_write")
+        if parts.scheme != "https" or not verify_tls:
+            raise ToolError(
+                "Refusing to send a stored password to "
+                + ("a plain http:// address" if parts.scheme != "https"
+                   else "a site whose certificate is not being checked")
+                + ". Use an https:// web_url, or config_file so the password "
+                "is read on the server and never travels."
+            )
+        if not db_profile.username:
+            raise ToolError(f"{db_profile.label} has no username saved.")
+        mysql = db_profile.kind == ConnectionKind.MYSQL
+        credentials = {
+            # A phpMyAdmin profile names a web address, not a database host;
+            # seen from the site itself the answer is almost always localhost.
+            "host": db_profile.host if mysql else "localhost",
+            "port": str(db_profile.effective_port) if mysql and db_profile.effective_port else "",
+            "user": db_profile.username,
+            "pass": db_profile.password,
+            "name": db_profile.database,
+        }
+
+    fs = access.remote(profile)
+    try:
+        folder = fs.stat(web_dir)
+    except TransferError as exc:
+        raise ToolError(f"{web_dir} is not there on {profile.label}: {exc}") from exc
+    if not folder.is_dir:
+        raise ToolError(f"{web_dir} is a file; web_dir has to be a folder.")
+    config_label = ""
+    config_rel = ""
+    if config_file:
+        config_label = (
+            config_file if config_file.startswith("/")
+            else RemoteFS.join(web_dir, config_file)
+        )
+        try:
+            found = fs.stat(config_label)
+        except TransferError as exc:
+            raise ToolError(
+                f"{config_label} is not there on {profile.label}: {exc}"
+            ) from exc
+        if found.is_dir:
+            raise ToolError(f"{config_label} is a folder, not a config file.")
+        config_rel = webbridge.config_path(web_dir, config_label)
+
+    name = webbridge.file_name()
+    remote = RemoteFS.join(web_dir, name)
+    url = f"{base_url}/{name}"
+    token = webbridge.new_token()
+    body = webbridge.payload(
+        token,
+        statements,
+        config=config_rel,
+        keys=keys,
+        credentials=credentials,
+        database=str(args.get("database", "")).strip(),
+        host=str(args.get("db_host", "")).strip(),
+        max_rows=MAX_RESULT_ROWS,
+        timeout=timeout,
+    )
+
+    reply = None
+    problem = ""
+    handle, local = tempfile.mkstemp(prefix="sk-bridge-", suffix=".php")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as out:
+            out.write(webbridge.render(token))
+        try:
+            fs.upload(local, remote)
+        except TransferError as exc:
+            problem = f"Could not put the file in {web_dir} on {profile.label}: {exc}"
+        else:
+            _readable_by_web_server(fs, remote)
+            try:
+                reply = webbridge.post(
+                    url, body, timeout=timeout + 15, verify_tls=verify_tls
+                )
+            except webbridge.BridgeError as exc:
+                problem = str(exc)
+    finally:
+        try:
+            os.unlink(local)
+        except OSError:
+            pass
+        leftover = _take_bridge_away(fs, remote)
+
+    tail = f" {leftover}" if leftover else ""
+    if problem:
+        raise ToolError(problem + tail)
+    answer = webbridge.decode(reply.body)
+    if answer is None:
+        try:
+            htaccess = fs.exists(RemoteFS.join(web_dir, ".htaccess"))
+        except Exception:
+            htaccess = False
+        raise ToolError(
+            webbridge.explain_http(reply, web_dir=web_dir, htaccess=htaccess) + tail
+        )
+    if not answer.get("ok"):
+        raise ToolError(webbridge.explain_answer(answer, config=config_label) + tail)
+
+    blocks = webbridge.format_answer(statements, answer, max_rows=MAX_RESULT_ROWS)
+    server = answer.get("server") or "?"
+    note = (
+        f"(run on {profile.label} by a one-shot PHP file at {reply.url}: "
+        f"{answer.get('driver', 'PHP')} on PHP {answer.get('php', '?')}, "
+        f"MySQL {server} as {webbridge.where(answer)}; "
+        f"{webbridge.credentials_note(answer, config_label)}; "
+        + ("the file is gone)" if not leftover else "see below)")
+    )
+    blocks.append(note)
+    if reply.redirects:
+        blocks.append(
+            f"Note: {web_url} redirects to {reply.url} - use that as web_url "
+            "next time."
+        )
+    if parts.scheme != "https":
+        blocks.append(
+            "Note: plain http - the SQL and its results crossed the network "
+            "unencrypted (the database password did not)."
+        )
+    if leftover:
+        blocks.append(leftover)
+    return "\n\n".join(blocks)
+
+
+def _readable_by_web_server(fs: RemoteFS, remote: str) -> None:
+    """0644, where that can be set: the web server is seldom the uploader.
+
+    Best effort. An SFTP upload usually lands 0644 already, and where the
+    account cannot chmod the server's umask has to be good enough.
+    """
+    if not fs.supports(Capability.CHMOD):
+        return
+    try:
+        fs.chmod(remote, 0o644)
+    except Exception:
+        pass
+
+
+def _take_bridge_away(fs: RemoteFS, remote: str) -> str:
+    """Delete the file if it is still there; "" once it is known to be gone.
+
+    After a successful call it already is - it deletes itself as it answers -
+    so a failed remove is the expected case, and what decides is whether a
+    stat still finds it.
+    """
+    from mysql_runner.mcp.webbridge import TTL_SECONDS
+
+    try:
+        fs.remove(remote)
+        return ""
+    except Exception:
+        pass
+    try:
+        fs.stat(remote)
+    except TransferError:
+        if fs.alive():
+            return ""
+        return (
+            f"Could not confirm that {remote} is gone (the connection "
+            "dropped). It holds no credentials and refuses every request "
+            f"after {TTL_SECONDS // 60} minutes, but look, and delete it if "
+            "it is there."
+        )
+    except Exception:
+        pass
+    return (
+        f"WARNING: {remote} could not be deleted. It holds no credentials and "
+        f"refuses every request after {TTL_SECONDS // 60} minutes, but delete "
+        "it by hand."
+    )
 
 
 #: name -> (handler, description, JSON Schema for the arguments).
@@ -2728,6 +3019,47 @@ TOOLS: dict[str, tuple] = {
                 },
             },
             "required": ["profile", "sql"],
+        },
+    ),
+    "run_query_via_web": (
+        run_query_via_web,
+        "Run MySQL SQL on a site whose host gives files (SFTP/FTP) but no "
+        "shell, so neither run_query nor its via= can reach the database. "
+        "Uploads a one-shot PHP file with a random name into web_dir, calls "
+        "it once at web_url over HTTP(S) - token and SQL in the POST body, "
+        "never the URL - and the file deletes itself as it answers; the tool "
+        "deletes it too and checks it is gone. Output is mysql-client style, "
+        f"up to {MAX_RESULT_ROWS} rows per statement. The database login "
+        "comes from config_file (the site's own .env / wp-config.php / .neon "
+        "/ .ini, read by PHP on the server, so the password never travels) or "
+        "from db_profile (a stored MySQL/phpMyAdmin profile; https only). "
+        "YOU choose web_dir: a folder the site serves and runs PHP in, "
+        "usually the docroot beside its index.php. If its .htaccess blocks "
+        "unknown .php files (403), routes everything to index.php (404 or "
+        "the site's own page) or PHP is off there (source comes back), the "
+        "error says so - pick another folder that holds .php files and call "
+        "again. Needs \"Upload files and create folders\" on the profile; "
+        "statements that change data also need \"Run SQL that changes data\".",
+        {
+            "type": "object",
+            "properties": {
+                "profile": {"type": "string", "description": "The SFTP/FTP profile of the site (see list_profiles)"},
+                "sql": {"type": "string", "description": "One or more MySQL statements, ; separated. Run in order on one connection, so USE and session variables carry over."},
+                "web_dir": {"type": "string", "description": "Folder on that profile where the file goes, as list_remote_dir shows it, e.g. /subdomains/demo or /www. Must be served by the web server and run PHP."},
+                "web_url": {"type": "string", "description": "Public address of exactly that folder, e.g. https://demo.example.com or https://example.com/app"},
+                "config_file": {"type": "string", "description": "The site's config holding the database login, e.g. /subdomains/demo/.env or wp-config.php (relative = inside web_dir). Literal values are read: KEY=value, define('DB_NAME', ...), 'key' => 'value', key: value, DATABASE_URL / DSN. Values are never shown; the answer names the keys used."},
+                "config_keys": {
+                    "type": "object",
+                    "description": "Only when the usual names (DB_HOST, DB_DATABASE/DB_NAME, DB_USERNAME/DB_USER, DB_PASSWORD, DATABASE_URL...) are not what the config uses: which key holds what, e.g. {\"user\": \"APP_DB_USER\", \"password\": \"APP_DB_PASS\"}. Fields: host, port, database, user, password, url.",
+                    "additionalProperties": {"type": "string"},
+                },
+                "db_profile": {"type": "string", "description": "Instead of config_file: a stored MySQL or phpMyAdmin profile whose login to use. Its password is sent to the file over HTTPS."},
+                "database": {"type": "string", "description": "Schema to use, overriding the config's"},
+                "db_host": {"type": "string", "description": "Database host as seen from the web server, overriding the config's (default localhost)"},
+                "timeout": {"type": "number", "description": f"Seconds to wait for the answer (default {int(DEFAULT_WEB_TIMEOUT)}, max {int(MAX_WEB_TIMEOUT)})"},
+                "verify_tls": {"type": "boolean", "description": "false accepts a self-signed or expired certificate. Not allowed with db_profile."},
+            },
+            "required": ["profile", "sql", "web_dir", "web_url"],
         },
     ),
 }
