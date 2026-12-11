@@ -415,3 +415,21 @@ def test_the_php_reads_the_usual_configs(tmp_path, text, db):
     found = _parse(tmp_path, text)["db"]
     for key, value in db.items():
         assert found[key] == value, key
+
+
+@pytest.mark.parametrize(
+    "current, location, hops, follow",
+    [
+        ("http://x/sk-1.php", "https://x/sk-1.php", 0, True),
+        ("https://x/sk-1.php", "https://www.x/sk-1.php", 0, True),
+        ("https://x/sk-1.php", "http://x/sk-1.php", 0, False),
+        ("https://x/sk-1.php", "https://x/login", 0, False),
+        ("https://x/sk-1.php", "https://x/sk-1.php", 0, False),
+        ("https://x/sk-1.php", "ftp://x/sk-1.php", 0, False),
+        ("http://x/sk-1.php", "https://x/sk-1.php", webbridge.MAX_REDIRECTS, False),
+    ],
+)
+def test_redirects_are_followed_only_to_the_same_file_and_never_down_to_http(
+    current, location, hops, follow
+):
+    assert webbridge.follows(current, location, "sk-1.php", hops) is follow

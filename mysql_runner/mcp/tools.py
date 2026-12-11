@@ -2374,7 +2374,7 @@ def run_query_via_web(access: AppAccess, args: dict) -> str:
             f"Note: {web_url} redirects to {reply.url} - use that as web_url "
             "next time."
         )
-    if parts.scheme != "https":
+    if any(urlsplit(u).scheme != "https" for u in [web_url, *reply.redirects]):
         blocks.append(
             "Note: plain http - the SQL and its results crossed the network "
             "unencrypted (the database password did not)."

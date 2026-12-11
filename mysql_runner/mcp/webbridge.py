@@ -613,6 +613,24 @@ def _user_agent() -> str:
     return f"Mozilla/5.0 (compatible; Sitekeeper/{__version__}; sql-bridge)"
 
 
+def follows(current: str, location: str, name: str, hops: int) -> bool:
+    """Whether a redirect is one to re-send the POST to.
+
+    Only to the same file - anywhere else is the site turning the request
+    away - and never from https down to http: the body can carry a stored
+    password, and that is the one promise this makes about it. A move to
+    another https host is fine; its certificate is checked like the first.
+    """
+    if not location or location == current or hops >= MAX_REDIRECTS:
+        return False
+    target = urllib.parse.urlsplit(location)
+    if target.scheme not in ("http", "https"):
+        return False
+    if urllib.parse.urlsplit(current).scheme == "https" and target.scheme != "https":
+        return False
+    return posixpath.basename(target.path) == name
+
+
 def post(url: str, body: bytes, *, timeout: float, verify_tls: bool = True) -> HttpReply:
     """POST the body, following redirects that still lead to the same file."""
     context = ssl.create_default_context()
@@ -642,10 +660,7 @@ def post(url: str, body: bytes, *, timeout: float, verify_tls: bool = True) -> H
             status = exc.code
             if status in (301, 302, 303, 307, 308):
                 location = urllib.parse.urljoin(url, exc.headers.get("Location", "") or "")
-                same_file = (
-                    posixpath.basename(urllib.parse.urlsplit(location).path) == name
-                )
-                if location and same_file and location != url and len(hops) < MAX_REDIRECTS:
+                if follows(url, location, name, len(hops)):
                     hops.append(location)
                     url = location
                     continue
