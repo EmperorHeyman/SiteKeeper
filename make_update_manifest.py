@@ -2,6 +2,8 @@
 
     python make_update_manifest.py keygen
     python make_update_manifest.py sign installer\\Sitekeeper-1.16.0-Setup.exe
+    python make_update_manifest.py sign installer\\Sitekeeper-1.17.1-Setup.exe \\
+        --mac release\\Sitekeeper-1.17.1-macOS-AppleSilicon.zip
 
 ``keygen`` makes the release-signing key, once, and prints the public half to
 paste into ``mysql_runner/updater.py``. The private key stays on this machine,
@@ -19,6 +21,13 @@ zip (``release/``, which git ignores). They are uploaded to the site exactly
 as written: the signature covers the bytes, and a trip through git's line
 ending conversion would break it. installer/build.ps1 runs this after every
 build. The notes are the bold headlines of the version's CHANGELOG section.
+
+``--mac`` adds the Mac build: the zip of Sitekeeper.app that the GitHub
+workflow attaches to the release beside the disk image. It is described under
+``macos`` - where it will be on the site, its size and its SHA-256 - inside the
+same signed file, so a Mac trusts it exactly as far as Windows trusts the
+installer. Without it, Macs are told there is nothing new. The zip goes up to
+the site's download folder with the installer.
 """
 
 from __future__ import annotations
@@ -41,6 +50,7 @@ from mysql_runner import updater  # noqa: E402
 KEY_ENV = "SITEKEEPER_UPDATE_KEY"
 DEFAULT_KEY = Path.home() / ".sitekeeper-release" / "update-signing-key.pem"
 _INSTALLER = re.compile(r"^Sitekeeper-(\d+(?:\.\d+){1,3})-Setup\.exe$", re.I)
+_MAC_ZIP = re.compile(r"^Sitekeeper-(\d+(?:\.\d+){1,3})-macOS-[A-Za-z0-9]+\.zip$")
 
 
 def key_path() -> Path:
@@ -133,15 +143,37 @@ def sign(args) -> int:
         "sha256": hashlib.sha256(data).hexdigest(),
         "notes": changelog_notes(version),
     }
+    if args.mac:
+        mac = Path(args.mac)
+        found_mac = _MAC_ZIP.match(mac.name)
+        if not found_mac or found_mac.group(1) != version:
+            print(
+                f"{mac.name} is not the Mac zip of {version} "
+                "(Sitekeeper-<version>-macOS-<arch>.zip).",
+                file=sys.stderr,
+            )
+            return 1
+        mac_data = mac.read_bytes()
+        manifest[updater.MAC_KEY] = {
+            "url": f"https://{updater.SITE_HOST}/download/{mac.name}",
+            "size": len(mac_data),
+            "sha256": hashlib.sha256(mac_data).hexdigest(),
+        }
     body = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     signature = base64.b64encode(private.sign(body)) + b"\n"
-    # The same check the app makes, so a bad manifest never leaves this machine.
-    updater.verify(body, signature)
+    # The same checks the apps make, so a bad manifest never leaves this machine.
+    updater.verify(body, signature, platform="win32")
+    if args.mac:
+        updater.verify(body, signature, platform="darwin")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "latest.json").write_bytes(body)
     (out / "latest.json.sig").write_bytes(signature)
-    print(f"Signed update manifest for {version}: {out / 'latest.json'}")
+    print(
+        f"Signed update manifest for {version}"
+        + (" (Windows and macOS)" if args.mac else " (Windows only)")
+        + f": {out / 'latest.json'}"
+    )
     return 0
 
 
@@ -153,6 +185,7 @@ def main() -> int:
     sig = sub.add_parser("sign", help="write and sign latest.json for an installer")
     sig.add_argument("installer")
     sig.add_argument("--version", help="defaults to the one in the file name")
+    sig.add_argument("--mac", help="the Mac build's zip, to describe it too")
     sig.add_argument("--date", help="release date, YYYY-MM-DD (default today)")
     sig.add_argument("--out", default=str(ROOT / "release"))
     sig.add_argument("--key", help=f"signing key (default {DEFAULT_KEY} or ${KEY_ENV})")

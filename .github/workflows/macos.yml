@@ -7,6 +7,12 @@
 # both pass is the disk image attached to the release for the version in
 # mysql_runner/__init__.py. A failing build publishes nothing.
 #
+# Beside the disk image goes a zip of the same Sitekeeper.app: the file a Mac
+# downloads to update itself in place (see mysql_runner/updater.py). It is
+# tested here by installing it over an older copy exactly as the app would;
+# the release machine then puts it on the site and names it in the signed
+# update manifest.
+#
 # Runs on every version tag pushed, on pushes to the mac-build branch, and by
 # hand from the Actions tab.
 name: macOS build
@@ -91,10 +97,23 @@ jobs:
           echo "::error title=Make the disk image failed::hdiutil create failed three times"
           exit 1
 
+      - name: Make the update zip
+        run: |
+          # ditto, not zip: it keeps the bundle's symlinks, permissions and
+          # signature intact, and it is what the updater unpacks with.
+          bash .github/scripts/run_logged.sh "Make the update zip" \
+            ditto -c -k --sequesterRsrc --keepParent dist/Sitekeeper.app "Sitekeeper-$VERSION-macOS-AppleSilicon.zip"
+          ls -l Sitekeeper-*-macOS-*.zip
+
+      - name: Test the in-place update
+        run: bash .github/scripts/run_logged.sh "Test the in-place update" python .github/scripts/mac_update_test.py dist/Sitekeeper.app "Sitekeeper-$VERSION-macOS-AppleSilicon.zip"
+
       - uses: actions/upload-artifact@v7
         with:
           name: Sitekeeper-macOS-AppleSilicon
-          path: Sitekeeper-*-macOS-*.dmg
+          path: |
+            Sitekeeper-*-macOS-*.dmg
+            Sitekeeper-*-macOS-*.zip
           if-no-files-found: error
 
   publish:
@@ -111,7 +130,7 @@ jobs:
           path: dmg
           merge-multiple: true
 
-      - name: Attach the disk images
+      - name: Attach the disk image and the update zip
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -124,5 +143,5 @@ jobs:
             bash .github/scripts/run_logged.sh "Create the release" \
               gh release create "$version" --verify-tag --title "Sitekeeper $version" --notes-file "$RUNNER_TEMP/notes.md"
           fi
-          bash .github/scripts/run_logged.sh "Upload the disk images" \
-            gh release upload "$version" dmg/*.dmg --clobber
+          bash .github/scripts/run_logged.sh "Upload the disk image and the update zip" \
+            gh release upload "$version" dmg/*.dmg dmg/*.zip --clobber

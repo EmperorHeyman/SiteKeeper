@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from mysql_runner.updater import Release
+from mysql_runner.updater import Release, is_mac
 
 #: What exec() returns for each answer.
 LATER = 0
@@ -53,12 +53,24 @@ class UpdateDialog(QDialog):
             notes.setWordWrap(True)
             layout.addWidget(notes)
 
-        if can_install:
+        if can_install and is_mac():
+            how = (
+                "Update now downloads the new Sitekeeper.app, checks it is the "
+                "one Sitekeeper's release key signed for, then closes "
+                "Sitekeeper, puts the new version in place of this one and "
+                "opens it again."
+            )
+        elif can_install:
             how = (
                 "Update now downloads the installer, checks it is the one "
                 "Sitekeeper's release key signed for, then closes Sitekeeper, "
                 "installs it and opens it again. Windows asks for permission "
                 "first."
+            )
+        elif is_mac():
+            how = (
+                f"{why_not} The new version will be downloaded, checked and "
+                "shown in Finder for you to put in place."
             )
         else:
             how = (

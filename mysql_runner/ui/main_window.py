@@ -2348,13 +2348,20 @@ class MainWindow(QMainWindow):
             box.setText(
                 f"Sitekeeper {release.version} was downloaded and checked:\n{path}"
             )
-            box.setInformativeText("Run it to install the update.")
-            run = box.addButton("Run installer", QMessageBox.ButtonRole.AcceptRole)
+            mac = updater.is_mac()
+            box.setInformativeText(
+                "Open the zip and drag Sitekeeper into Applications, replacing "
+                "this one." if mac else "Run it to install the update."
+            )
+            run = box.addButton(
+                "Show in Finder" if mac else "Run installer",
+                QMessageBox.ButtonRole.AcceptRole,
+            )
             box.addButton(QMessageBox.StandardButton.Close)
             box.exec()
             if box.clickedButton() is run:
                 try:
-                    os.startfile(path)  # noqa: S606 - the user asked to run it
+                    updater.open_download(path)
                 except OSError as exc:
                     QMessageBox.warning(self, "Update Sitekeeper", str(exc))
             return
@@ -2371,8 +2378,8 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(
             self,
             "Update Sitekeeper",
-            f"Sitekeeper will close, install {release.version} and open again.\n\n"
-            "Windows will ask for permission to install.",
+            f"Sitekeeper will close, install {release.version} and open again."
+            + ("" if updater.is_mac() else "\n\nWindows will ask for permission to install."),
             QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Ok,
         )

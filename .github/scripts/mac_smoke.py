@@ -61,22 +61,25 @@ from mysql_runner.ui.file_manager_tab import FileManagerTab  # noqa: E402
 from mysql_runner.ui.main_window import MainWindow  # noqa: E402
 from mysql_runner.ui.settings_dialog import SettingsDialog  # noqa: E402
 
-assert not updater.supported(), "the Windows updater must be off on a Mac"
+assert updater.supported(), "the updater must be on for a Mac"
+assert updater.can_install_itself()[0] is False, "a source copy must not try to replace itself"
 
 vault = vault_mod.initialize("smoke-test-password")
 store = ServerStore(vault)
 settings = Settings.load()
+# The checks are scheduled, but none may reach the network from CI.
+settings.check_for_updates = False
 step("vault created and opened")
 
 window = MainWindow(store, settings, on_lock=lambda: None, on_settings_changed=lambda: None)
 window.show()
-assert not window._update_timer.isActive(), "update timer is running on a Mac"
-step("main window built, no update checks")
+assert window._update_timer.isActive(), "update checks are not scheduled on a Mac"
+step("main window built, update checks scheduled")
 
 dialog = SettingsDialog(settings, window)
 hidden = [box.title() for box in dialog.findChildren(QGroupBox) if box.isHidden()]
-assert "Updates" in hidden, "the Updates settings are showing on a Mac"
-step("settings dialog built, Updates group hidden")
+assert "Updates" not in hidden, "the Updates settings are hidden on a Mac"
+step("settings dialog built, Updates group showing")
 
 profile = ServerProfile(
     label="smoke", kind=ConnectionKind.SFTP, host="127.0.0.1", port=1, username="x"
