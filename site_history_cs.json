@@ -181,5 +181,7 @@
   "Split view": "Rozdělené zobrazení",
   "Password protection can be turned off.": "Ochranu heslem jde vypnout.",
   "The sidebar collapses instead of just disappearing.": "Postranní panel se sbalí, místo aby jen zmizel.",
-  "Dark mode rewritten.": "Tmavý režim přepsaný."
+  "Dark mode rewritten.": "Tmavý režim přepsaný.",
+  "Macs update themselves.": "Mac se aktualizuje sám.",
+  "`run_query_via_web`: SQL on hosts that only give you files.": "`run_query_via_web`: SQL na hostinzích, které dávají jen soubory."
 }

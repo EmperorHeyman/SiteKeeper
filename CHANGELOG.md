@@ -6,7 +6,20 @@ All notable changes to Sitekeeper are documented here. This project follows
 
 ## [Unreleased]
 
+## [1.17.1] - 2026-12-12
+
 ### Added
+- **Macs update themselves.** The Mac app now checks for new versions the way
+  the Windows one does: an *Update to x.y.z* button in the status bar, what is
+  new, and *Update now* - which downloads the new Sitekeeper.app, checks it
+  against the same signed release information, closes Sitekeeper, puts the new
+  version in place of the old one and opens it again. No Gatekeeper prompt: the
+  download is checked by its signed checksum, the app's own signature has to
+  verify, and it must be Sitekeeper at exactly the promised version before
+  anything is replaced. Sitekeeper has to sit in a folder this account can
+  write to - Applications, normally; one opened straight from the disk image or
+  the download gets the update shown in Finder instead. 1.17.1 itself is the
+  last version to fetch by hand from the GitHub release page.
 - **`run_query_via_web`: SQL on hosts that only give you files.** For an SFTP/FTP
   account with no shell, where neither `run_query` nor its `via=` can reach a
   database that listens on localhost. The tool puts a one-shot PHP file with a
