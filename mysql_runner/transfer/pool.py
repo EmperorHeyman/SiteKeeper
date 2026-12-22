@@ -5,7 +5,7 @@ because each small file costs a round trip that nothing overlaps. This pool
 opens a handful of *separate* connections and runs a job on each, which is the
 difference between minutes and seconds on a tree of small files.
 
-Five properties matter as much as the speed:
+Six properties matter as much as the speed:
 
 * **The navigation connection is never used for transfers.** Browsing stays
   responsive while a queue runs, because the pool's connections are its own.
@@ -21,6 +21,10 @@ Five properties matter as much as the speed:
   picks up from what the last one left, so a 400 MB file that broke at 380 MB
   finishes in seconds rather than repeating twenty minutes of work.
 
+* **The next save does not log in again.** One worker stays connected for a
+  minute after the queue empties, because on a single small file the login is
+  most of the wait.
+
 There is also one thing the pool deliberately gives up: a single speed limit
 across every connection, so somebody sharing an office link can have it back.
 
@@ -31,7 +35,9 @@ Callbacks run on worker threads - whatever receives them must be thread-safe.
 
 from __future__ import annotations
 
+import heapq
 import os
+import sys
 import threading
 import time
 import uuid
@@ -39,11 +45,14 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable
 
+from mysql_runner.transfer import localnames
 from mysql_runner.transfer.base import (
     Capability,
     ProgressCallback,
     RemoteFS,
+    RemoteStat,
     TransferError,
+    WriteRefused,
     local_relative,
     relative_posix,
     temp_name,
@@ -75,6 +84,22 @@ PRIORITY_LOW = 9
 DEFAULT_WORKERS = 6
 MAX_WORKERS = 16
 
+#: How long one connection is kept after the queue empties, in seconds. Saving
+#: a file, looking at the page and saving again is the most common thing this
+#: queue ever does, and each of those used to begin with a fresh login. One
+#: connection and not all of them: a host that allows an account four sessions
+#: should not find them all taken by a queue with nothing in it.
+LINGER = 60.0
+
+#: Files this big go to the front of the batch they arrive in. A large file
+#: left for last is carried by one connection while the others have nothing to
+#: do; started first, it uses the bandwidth that a run of small files, which
+#: spend their time waiting for answers, leaves over.
+BIG_FILE = 8 * 1024 * 1024
+
+#: Paths asked about at once when planning a download of single files.
+STAT_BATCH = 64
+
 #: Progress is reported at most this often per file, to keep the UI cheap.
 PROGRESS_INTERVAL = 0.1
 
@@ -86,6 +111,10 @@ RETRY_BACKOFF = (1.0, 4.0, 10.0)
 
 #: Default number of retries per file, on top of the first attempt.
 DEFAULT_RETRIES = 2
+
+#: Seconds without work after which a connection is asked whether it is still
+#: there before a file is trusted to it.
+PROBE_AFTER = 5.0
 
 #: Errors that will say exactly the same thing however many times they are
 #: asked. Retrying these costs the user seconds per file across a whole queue
@@ -167,8 +196,18 @@ class TransferItem:
     #: Bytes already in place when the current attempt started, so a resumed
     #: transfer's percentage carries on rather than starting again at nought.
     resumed_from: int = 0
+    #: When the source was last modified, for a download to be dated by.
+    modified: float | None = None
     _sequence: int = 0
     _cancel: bool = False
+    #: Whether what this replaces has been kept already, by an earlier attempt.
+    _backed_up: bool = False
+    #: Whether an attempt has already put something at the server's path.
+    _written: bool = False
+    #: Size and date of what an attempt broken off left at the local path.
+    _left: tuple[int, int] | None = None
+    #: What a failed upload said was safely there (see TransferError.stored).
+    _stored: int | None = None
 
     @property
     def name(self) -> str:
@@ -221,6 +260,7 @@ class TransferItem:
         clone.note = self.note
         clone.attempts = self.attempts
         clone.resumed_from = self.resumed_from
+        clone.modified = self.modified
         clone._sequence = self._sequence
         return clone
 
@@ -237,11 +277,10 @@ class PoolOptions:
     overwrite: Overwrite = Overwrite.ALWAYS
     #: Re-read the file after uploading and compare digests.
     verify: bool = False
-    #: Give the uploaded copy the local file's modified time. One extra round
-    #: trip per file, which on a tree of small files is a seventh of the
-    #: deploy. It used to earn that back by making timestamp comparisons
-    #: possible; now that syncs compare content it buys only honest-looking
-    #: dates on the server, so it is worth being able to decline.
+    #: Give the copy the original's modified time, whichever way it goes. Free
+    #: on SFTP, where the date travels with the file; over FTP an upload pays
+    #: one extra round trip for it, which on a tree of small files is worth
+    #: being able to decline.
     preserve_times: bool = True
     #: How many times a failed file is tried again before it is given up on.
     #: Most transfer failures in the wild are momentary, and the alternative
@@ -257,6 +296,8 @@ class PoolOptions:
     #: matters to somebody deploying from a shared office link in the middle
     #: of the afternoon, and to nobody else.
     rate_limit: int = 0
+    #: Seconds one connection is kept open after the queue empties.
+    linger: float = LINGER
 
     def sane(self) -> "PoolOptions":
         self.workers = max(1, min(MAX_WORKERS, int(self.workers or 1)))
@@ -275,20 +316,46 @@ class PoolEvents:
     on_idle: Callable[[dict], None] | None = None
 
     def item(self, item: TransferItem) -> None:
-        if self.on_item is not None:
-            self.on_item(item.snapshot())
+        self._tell(self.on_item, item.snapshot())
 
     def progress(self, item: TransferItem) -> None:
-        if self.on_progress is not None:
-            self.on_progress(item.snapshot())
+        self._tell(self.on_progress, item.snapshot())
 
     def message(self, text: str) -> None:
-        if self.on_message is not None:
-            self.on_message(text)
+        self._tell(self.on_message, text)
 
     def idle(self, stats: dict) -> None:
-        if self.on_idle is not None:
-            self.on_idle(stats)
+        self._tell(self.on_idle, stats)
+
+    @staticmethod
+    def _tell(callback, news) -> None:
+        """Pass it on. Whoever is watching cannot stop a file by failing.
+
+        The usual way to fail is to be gone: a tab closed while its last files
+        were still being given up on.
+        """
+        if callback is None:
+            return
+        try:
+            callback(news)
+        except Exception as exc:
+            if not listener_gone(exc):
+                _unexpected()
+
+
+def listener_gone(exc: BaseException | None) -> bool:
+    """Whether this is PyQt saying a signal's object has gone, or is going."""
+    return isinstance(exc, (RuntimeError, AttributeError)) and any(
+        sign in str(exc) for sign in ("has been deleted", "does not have a signal")
+    )
+
+
+def _unexpected() -> None:
+    """Put the exception being handled on record, and carry on."""
+    try:
+        sys.excepthook(*sys.exc_info())
+    except Exception:
+        pass
 
 
 class _Cancelled(Exception):
@@ -318,6 +385,18 @@ class TransferPool:
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
         self._items: list[TransferItem] = []
+        self._by_id: dict[str, TransferItem] = {}
+        # What is waiting, soonest first, and how many. An entry is only good
+        # while the item still has the state and place it was filed under:
+        # cancelling or moving a file leaves its old entry behind for _pick to
+        # throw away, which is what keeps taking the next file cheap however
+        # long the queue is. Looking through every item for it, with the lock
+        # held, was most of the work in a deploy of ten thousand files.
+        self._heap: list[tuple[int, int, int, TransferItem]] = []
+        self._queued = 0
+        self._filed = 0
+        # The thread that stays connected while the queue is empty, if any.
+        self._keeper: threading.Thread | None = None
         self._sequence = 0
         self._paused = False
         self._stopping = False
@@ -327,10 +406,14 @@ class TransferPool:
         # Worker ids never repeat: a retired worker's slot must not be handed
         # to a new thread while another thread is still using that connection.
         self._next_worker = 0
-        # How many connections this server turned out to allow. Lowered the
-        # first time one is refused while others are working; never raised
-        # again on this pool, so the discovery is paid for once.
+        # How many connections this server turned out to allow. Lowered when
+        # one is refused while others are working, and found out afresh by the
+        # next run: the refusal may have been about sessions that were only
+        # just closing, and one connection for good is a high price for that.
         self._ceiling = MAX_WORKERS
+        self._announced_ceiling = 0
+        # Sessions being closed, which the server still counts.
+        self._closing = 0
         # Workers currently inside the factory. Opening a connection happens
         # outside the lock - it is a network round trip and must not hold
         # every other worker up - so "nobody is connected" is not the same
@@ -362,22 +445,44 @@ class TransferPool:
                 # been reset by clear_finished, so carrying the old sample
                 # over would report one enormous negative second.
                 self._reset_rate()
-            for item in items:
+                self._ceiling = MAX_WORKERS
+            ordered = _big_first(items)
+            for item in ordered:
                 self._sequence += 1
                 item._sequence = self._sequence
                 self._items.append(item)
+                self._by_id[item.id] = item
+                if item.state == JobState.QUEUED:
+                    self._queued += 1
+                    self._file(item)
             self._condition.notify_all()
-        for item in items:
+        for item in ordered:
             self._events.item(item)
         self._ensure_workers()
         return [item.id for item in items]
+
+    def _file(self, item: TransferItem) -> None:
+        """Put a queued item where _pick will find it. Lock held."""
+        self._filed += 1
+        heapq.heappush(
+            self._heap, (item.priority, item._sequence, self._filed, item)
+        )
+
+    def _set_state(self, item: TransferItem, state: JobState) -> None:
+        """Change an item's state, keeping count of what waits. Lock held."""
+        self._queued += (state == JobState.QUEUED) - (item.state == JobState.QUEUED)
+        item.state = state
 
     def _ensure_workers(self) -> None:
         with self._lock:
             if self._stopping:
                 return
+            # The ones being carried count too: a file saved while a big one
+            # goes up needs a connection of its own, not a place behind it.
             wanted = min(
-                self._options.workers, self._ceiling, max(1, self._queued_count())
+                self._options.workers,
+                self._ceiling,
+                max(1, self._queued_count() + self._active),
             )
             while len(self._threads) < wanted:
                 index = self._next_worker
@@ -392,7 +497,7 @@ class TransferPool:
                 thread.start()
 
     def _queued_count(self) -> int:
-        return sum(1 for item in self._items if item.state == JobState.QUEUED)
+        return self._queued
 
     # ----- control --------------------------------------------------------
     def pause(self) -> None:
@@ -445,7 +550,7 @@ class TransferPool:
             if item is None or item.state.finished:
                 return False
             if item.state == JobState.QUEUED:
-                item.state = JobState.CANCELLED
+                self._set_state(item, JobState.CANCELLED)
                 item.finished_at = time.monotonic()
                 self._events.item(item)
                 return True
@@ -459,7 +564,7 @@ class TransferPool:
         with self._condition:
             for item in self._items:
                 if item.state == JobState.QUEUED:
-                    item.state = JobState.CANCELLED
+                    self._set_state(item, JobState.CANCELLED)
                     item.finished_at = time.monotonic()
                     cancelled.append(item)
                 elif item.state == JobState.RUNNING:
@@ -481,6 +586,7 @@ class TransferPool:
                 # Ahead of everything else already marked high.
                 self._sequence += 1
                 item._sequence = -self._sequence
+            self._file(item)
             self._condition.notify_all()
         self._events.item(item)
         return True
@@ -493,6 +599,12 @@ class TransferPool:
                 if item.id in positions and item.state == JobState.QUEUED:
                     item.priority = PRIORITY_NORMAL
                     item._sequence = positions[item.id]
+            # Filed afresh rather than on top of the old entries, so dragging
+            # rows about in a long queue does not leave a pile of them.
+            self._heap = []
+            for item in self._items:
+                if item.state == JobState.QUEUED:
+                    self._file(item)
             self._condition.notify_all()
 
     def clear_finished(self, *, keep_failed: bool = False) -> int:
@@ -509,6 +621,7 @@ class TransferPool:
                 else:
                     dropping.append(item)
             self._items = keeping
+            self._by_id = {item.id: item for item in keeping}
         # Forgetting a failed download means forgetting that the part of it
         # already on disk was worth anything, so the part goes too. Only local
         # scratch files can be here: the remote ones are removed the moment an
@@ -525,15 +638,19 @@ class TransferPool:
                 JobState.FAILED, JobState.CANCELLED
             ):
                 return False
-            item.state = JobState.QUEUED
+            self._set_state(item, JobState.QUEUED)
             item.error = ""
             item.note = ""
             item.transferred = 0
             item.started = None
             item.finished_at = None
             item._cancel = False
+            # Pressed minutes later, perhaps: what is there now need not be
+            # what the first go kept.
+            item._backed_up = False
             self._sequence += 1
             item._sequence = self._sequence
+            self._file(item)
             self._condition.notify_all()
         self._events.item(item)
         self._ensure_workers()
@@ -547,8 +664,11 @@ class TransferPool:
             ]
         return sum(1 for item_id in wanted if self.retry(item_id))
 
-    def shutdown(self, *, wait: bool = True, timeout: float = 5.0) -> None:
-        """Stop the workers and close their connections."""
+    def stop(self) -> None:
+        """Tell the workers to go. Each closes its own connection as it does.
+
+        Returns at once, so it can be called from a thread that must not wait.
+        """
         with self._condition:
             self._stopping = True
             self._paused = False
@@ -556,6 +676,10 @@ class TransferPool:
                 if item.state == JobState.RUNNING:
                     item._cancel = True
             self._condition.notify_all()
+
+    def shutdown(self, *, wait: bool = True, timeout: float = 5.0) -> None:
+        """Stop the workers and close their connections."""
+        self.stop()
         if wait:
             # Copy first: a worker retiring on its own removes itself from this
             # list while we are walking it.
@@ -637,7 +761,7 @@ class TransferPool:
             return self._active == 0 and self._queued_count() == 0
 
     def _find(self, item_id: str) -> TransferItem | None:
-        return next((item for item in self._items if item.id == item_id), None)
+        return self._by_id.get(item_id)
 
     # ----- the worker loop ------------------------------------------------
     def _worker(self, index: int) -> None:
@@ -661,9 +785,14 @@ class TransferPool:
                 self._note_ceiling(exc, index)
                 return
             while True:
+                idle_from = time.monotonic()
                 item = self._next_item()
                 if item is None:
                     return
+                if time.monotonic() - idle_from > PROBE_AFTER and not connection.alive():
+                    connection = self._reconnect(connection, index, item)
+                    if connection is None:
+                        return
                 connection = self._carry(connection, index, item)
                 if connection is None:
                     return  # nothing left to carry anything on
@@ -673,6 +802,34 @@ class TransferPool:
             # Every way out of this loop ends here, which is the only place
             # that can tell whether the last worker has just gone.
             self._abandon_queue()
+
+    def _reconnect(
+        self, connection: RemoteFS, index: int, item: TransferItem
+    ) -> RemoteFS | None:
+        """A new session in place of a dead one. Fails ``item`` if none is had.
+
+        Tried again after a pause, like a file: what cut the session - a
+        router starting over, a server reloading - is often still at it when
+        the first new one is asked for, and giving up there gave up on the
+        whole queue. A login that was turned down is not repeated; that is how
+        an address gets itself banned.
+        """
+        self._close_connection(index)
+        tries = max(0, int(self._options.retries)) + 1
+        for attempt in range(1, tries + 1):
+            try:
+                return self._connection_for(index)
+            except TransferError as exc:
+                if (
+                    attempt < tries
+                    and not _login_refused(exc)
+                    and self._wait_to_retry(attempt, item)
+                ):
+                    continue
+                self._fail(connection, item, str(exc))
+                self._events.message(f"Connection {index + 1}: {exc}")
+                return None
+        return None
 
     def _carry(self, connection: RemoteFS, index: int, item: TransferItem):
         """Run one item to a conclusion, retrying what is worth retrying.
@@ -708,12 +865,8 @@ class TransferPool:
                 self._fail(connection, item, error)
                 return connection
             if dropped:
-                self._close_connection(index)
-                try:
-                    connection = self._connection_for(index)
-                except TransferError as exc:
-                    self._fail(connection, item, str(exc))
-                    self._events.message(f"Connection {index + 1}: {exc}")
+                connection = self._reconnect(connection, index, item)
+                if connection is None:
                     return None
                 self._events.message(
                     "A transfer connection was dropped; reconnected."
@@ -763,14 +916,22 @@ class TransferPool:
         """
         with self._condition:
             self._connect_error = str(exc) or "Could not open a connection."
-            live = len(self._connections)
+            live = len(self._connections) + self._closing
             working = live or self._connecting
             if not working:
                 self._events.message(f"Connection {index + 1}: {exc}")
                 return
-            settled = max(1, min(self._ceiling, live or self._ceiling))
-            announce = settled < self._ceiling
+            # Those still dialling count until they are refused in turn, or
+            # the first refusal would settle on however few were quickest.
+            settled = max(1, min(self._ceiling, live + self._connecting))
+            announce = (
+                not self._connecting
+                and settled < self._options.workers
+                and settled != self._announced_ceiling
+            )
             self._ceiling = settled
+            if announce:
+                self._announced_ceiling = settled
             self._condition.notify_all()
         if announce:
             self._events.message(
@@ -795,7 +956,7 @@ class TransferPool:
                 item for item in self._items if item.state == JobState.QUEUED
             ]
             for item in stranded:
-                item.state = JobState.FAILED
+                self._set_state(item, JobState.FAILED)
                 item.error = error
                 item.finished_at = time.monotonic()
             self._condition.notify_all()
@@ -812,8 +973,13 @@ class TransferPool:
         with self._lock:
             current = threading.current_thread()
             self._threads = [thread for thread in self._threads if thread is not current]
+            if self._keeper is current:
+                self._keeper = None
 
     def _next_item(self) -> TransferItem | None:
+        """The next file to carry. None when this worker should go."""
+        me = threading.current_thread()
+        empty_since: float | None = None
         with self._condition:
             while True:
                 if self._stopping:
@@ -821,23 +987,36 @@ class TransferPool:
                 if not self._paused:
                     item = self._pick()
                     if item is not None:
-                        item.state = JobState.RUNNING
+                        if self._keeper is me:
+                            self._keeper = None
+                        self._set_state(item, JobState.RUNNING)
                         item.started = time.monotonic()
                         self._active += 1
                         self._events.item(item)
                         return item
-                    if self._queued_count() == 0:
-                        return  # Nothing left to do; the thread retires. None
+                if self._queued == 0:
+                    if empty_since is None:
+                        empty_since = time.monotonic()
+                    spare = self._options.linger - (time.monotonic() - empty_since)
+                    if self._keeper not in (None, me) or spare <= 0:
+                        # Off the roster under the same lock that found
+                        # nothing to do: a file submitted a moment later
+                        # must see one worker fewer, not count on this one.
+                        self._retire()
+                        return None
+                    self._keeper = me
+                    self._condition.wait(spare)
+                    continue
                 self._condition.wait(0.25)
 
     def _pick(self) -> TransferItem | None:
-        best: TransferItem | None = None
-        for item in self._items:
-            if item.state != JobState.QUEUED:
-                continue
-            if best is None or (item.priority, item._sequence) < (best.priority, best._sequence):
-                best = item
-        return best
+        while self._heap:
+            priority, sequence, _filed, item = heapq.heappop(self._heap)
+            if item.state == JobState.QUEUED and (priority, sequence) == (
+                item.priority, item._sequence
+            ):
+                return item
+        return None
 
     def _connection_for(self, index: int) -> RemoteFS:
         with self._lock:
@@ -856,11 +1035,11 @@ class TransferPool:
         except BaseException as exc:
             with self._lock:
                 self._connecting -= 1
-                if isinstance(exc, TransferError):
-                    self._connect_error = (
-                        str(exc) or "Could not open a connection."
-                    )
-            raise
+                self._connect_error = str(exc) or "Could not open a connection."
+            if isinstance(exc, TransferError) or not isinstance(exc, Exception):
+                raise
+            _unexpected()  # a key file that is no key, a proxy that is no program
+            raise TransferError(self._connect_error) from exc
         with self._lock:
             self._connections[index] = connection
             self._connecting -= 1
@@ -869,11 +1048,16 @@ class TransferPool:
     def _close_connection(self, index: int) -> None:
         with self._lock:
             connection = self._connections.pop(index, None)
-        if connection is not None:
-            try:
-                connection.close()
-            except Exception:
-                pass
+            if connection is None:
+                return
+            self._closing += 1
+        try:
+            connection.close()
+        except Exception:
+            pass
+        finally:
+            with self._lock:
+                self._closing -= 1
 
     # ----- one file -------------------------------------------------------
     def _run_item(self, fs: RemoteFS, item: TransferItem) -> str | None:
@@ -886,15 +1070,10 @@ class TransferPool:
                 self._finish(item, JobState.SKIPPED)
                 return None
             self._prepare_destination(item)
-            if item.attempts <= 1:
-                # Once per file, not once per attempt: the backup is a whole
-                # download of the old remote copy, and repeating it on a retry
-                # would cost more than the transfer being retried - and write a
-                # second journal entry for one replacement.
-                self._backup_destination(fs, item)
             if item.upload:
                 self._do_upload(fs, item)
             else:
+                self._backup_local(item)
                 self._do_download(fs, item)
         except _Cancelled:
             self._discard_remote_scratch(fs, item)
@@ -904,7 +1083,18 @@ class TransferPool:
         except TransferError as exc:
             return str(exc) or exc.__class__.__name__
         except OSError as exc:
+            self._discard_remote_scratch(fs, item)
             self._finish(item, JobState.FAILED, error=str(exc))
+            return None
+        except Exception as exc:
+            # Nobody expected this one, which is no reason for the file to be
+            # "running" for ever and the queue never to end.
+            _unexpected()
+            self._discard_remote_scratch(fs, item)
+            self._finish(
+                item, JobState.FAILED,
+                error=f"Unexpected error: {exc or exc.__class__.__name__}",
+            )
             return None
         self._finish(item, JobState.DONE)
         return None
@@ -957,41 +1147,80 @@ class TransferPool:
         return stat.size, stat.modified
 
     def _prepare_destination(self, item: TransferItem) -> None:
-        """Make sure a download has somewhere to land."""
+        """Make sure a download has somewhere to land, and lands on itself."""
         if item.upload:
             return
+        other = localnames.alias(item.local)
+        if other:
+            # Asked again here, because the file it stands for may have come
+            # down a moment ago in this very queue.
+            raise OSError(f"{item.name} is Windows' short name for {other} here")
         parent = os.path.dirname(item.local)
         if parent:
             os.makedirs(parent, exist_ok=True)
 
-    def _backup_destination(self, fs: RemoteFS, item: TransferItem) -> None:
-        """Keep whatever is about to be overwritten, if that is switched on."""
-        if self._history is None or not self._options.keep_backups:
+    # Both backups happen once per file, not once per attempt: a remote one is
+    # a whole download of the old copy, and repeating it on a retry would cost
+    # more than the transfer being retried - and write a second journal entry
+    # for one replacement.
+    def _keeps_backups(self, item: TransferItem) -> bool:
+        return (
+            self._history is not None
+            and self._options.keep_backups
+            and not item._backed_up
+        )
+
+    def _backup_remote(
+        self, fs: RemoteFS, item: TransferItem, existing: RemoteStat | None
+    ) -> None:
+        """Keep the server copy about to be replaced, if there is one."""
+        if existing is None:
             return
-        if item.upload:
-            try:
-                existing = fs.stat(item.remote)
-            except TransferError:
-                return
+        if not item._written:
             item.replaced = True
-            if self._unchanged(item.local, existing):
-                # Replacing a file with an identical copy loses nothing, so
-                # the backup - a full download of the old file - is skipped.
-                # Re-deploys are mostly unchanged files; this is where the
-                # bulk of their time used to go.
-                return
+        if not self._unchanged(item.local, existing):
+            # Replacing a file with an identical copy loses nothing, so the
+            # backup - a full download of the old file - is skipped then.
+            # Re-deploys are mostly unchanged files; this is where the bulk of
+            # their time used to go.
             backup, size, note = self._history.keep_remote_copy(
                 fs, item.remote, size=existing.size
             )
-            action = Action.REPLACED_REMOTE
-            target = item.remote
-        else:
-            if not os.path.isfile(item.local):
-                return
+            if not backup and not fs.alive():
+                # Not a file that cannot be kept, only a connection that went:
+                # the next one can fetch it, so nothing is replaced until then.
+                raise TransferError(f"The version on the server {note}")
+            if backup and item._written and _begins_with(item.local, backup):
+                # Not a previous version: our own file, or the half of it an
+                # attempt before Retry was pressed got to put there.
+                self._history.drop_copy(backup)
+            else:
+                self._journal(
+                    item, Action.REPLACED_REMOTE, item.remote, backup, size, note
+                )
+        item._backed_up = True
+
+    def _backup_local(self, item: TransferItem) -> None:
+        """Keep the local file a download is about to replace."""
+        if not self._keeps_backups(item):
+            return
+        if os.path.isfile(item.local) and item._left != _signature(item.local):
             item.replaced = True
             backup, size, note = self._history.keep_local_copy(item.local)
-            action = Action.REPLACED_LOCAL
-            target = item.local
+            self._journal(
+                item, Action.REPLACED_LOCAL, item.local, backup, size, note
+            )
+        item._backed_up = True
+
+    def _journal(
+        self,
+        item: TransferItem,
+        action: Action,
+        target: str,
+        backup: str,
+        size: int,
+        note: str,
+    ) -> None:
         if note:
             item.note = note
         try:
@@ -1063,7 +1292,12 @@ class TransferPool:
             total = os.path.getsize(item.local)
         except OSError:
             return 0
-        return existing if 0 < existing <= total else 0
+        if existing > total:
+            return 0  # not a part of this file
+        if item._stored is not None:
+            # The end of it may lie beyond a write that never landed.
+            existing = min(existing, item._stored)
+        return existing
 
     def _local_resume_offset(self, fs: RemoteFS, item: TransferItem) -> int:
         """How much of a download is already on disk. 0 to start again."""
@@ -1099,6 +1333,14 @@ class TransferPool:
             # and appending to a file a live request may be reading is the very
             # thing atomic uploads exist to prevent.
             item.resumed_from = 0
+            if self._keeps_backups(item):
+                existing = fs.stat_ahead(item.remote)()
+                self._backup_remote(fs, item, existing)
+                if existing is None and fs.alive():
+                    # Nothing to keep - and what a second attempt finds there
+                    # is the first one's half, not a previous version.
+                    item._backed_up = True
+            item._written = True
             fs.upload(item.local, item.remote, self._progress_for(item))
             self._verify(fs, item)
             return
@@ -1106,19 +1348,48 @@ class TransferPool:
         item.resumed_from = self._resume_offset(fs, item)
         item.note = _resume_note(item)
         progress = self._progress_for(item)
+        # What is there now is asked about before the upload and dealt with
+        # after it: nothing is replaced until the rename below, and on SFTP
+        # the answer then comes back with the upload's own, costing no wait.
+        existing = fs.stat_ahead(item.remote) if self._keeps_backups(item) else None
         # A TransferError deliberately leaves the scratch where it is: the next
         # attempt resumes into it, and _fail removes it when there is no next
         # attempt. A rename that failed on a complete scratch is the happiest
         # case of all - the retry re-sends nothing and just renames again.
-        fs.upload(item.local, scratch, progress, resume_from=item.resumed_from)
+        try:
+            fs.upload(
+                item.local,
+                scratch,
+                progress,
+                resume_from=item.resumed_from,
+                mtime=self._local_mtime(item),
+            )
+        except TransferError as exc:
+            item._stored = exc.stored
+            if isinstance(exc, WriteRefused):
+                # The exception: carrying on would only be refused again, and
+                # the part takes up room on what is most likely a full disk.
+                self._discard_remote_scratch(fs, item)
+            raise
+        item._stored = None
+        if existing is not None:
+            self._backup_remote(fs, item, existing())
+            if item._cancel or self._stopping:
+                raise _Cancelled()  # the backup can take a while
         fs.replace(scratch, item.remote)
+        item._written = True
         self._preserve_mtime(fs, item)
         self._verify(fs, item)
 
     def _do_download(self, fs: RemoteFS, item: TransferItem) -> None:
         if not self._options.atomic:
             item.resumed_from = 0
-            fs.download(item.remote, item.local, self._progress_for(item))
+            try:
+                fs.download(item.remote, item.local, self._progress_for(item))
+            except BaseException:
+                item._left = _signature(item.local)
+                raise
+            self._date_local(item, item.local)
             return
         scratch = self._scratch_local(item)
         item.resumed_from = self._local_resume_offset(fs, item)
@@ -1133,6 +1404,7 @@ class TransferPool:
                 resume_from=item.resumed_from,
                 keep_partial=keep,
             )
+            self._date_local(item, scratch)
             os.replace(scratch, item.local)
         except (TransferError, OSError):
             if not keep:
@@ -1145,22 +1417,42 @@ class TransferPool:
         This used to be load-bearing: without it every deploy looked like it
         changed every file, and the sync comparison was by timestamp. The
         comparison is by content now, so what this buys is dates on the server
-        that match the dates on your machine - worth having, worth a round trip
-        per file, and worth being able to turn off when a deploy of ten
-        thousand small files is waiting on exactly that round trip.
+        that match the dates on your machine - and _unchanged, which spares a
+        re-deploy most of its backups. Where the upload carried the date along
+        itself there is nothing left to do.
         """
-        if not self._options.preserve_times:
+        if fs.dates_uploads() or not fs.supports(Capability.SET_MTIME):
             return
-        if not fs.supports(Capability.SET_MTIME):
-            return
-        try:
-            stamp = os.path.getmtime(item.local)
-        except OSError:
+        stamp = self._local_mtime(item)
+        if stamp is None:
             return
         try:
             fs.set_mtime(item.remote, stamp)
         except TransferError:
             pass  # Cosmetic; never fail a transfer over it.
+
+    def _local_mtime(self, item: TransferItem) -> float | None:
+        """The date an upload should carry. None when it should carry none."""
+        if not self._options.preserve_times:
+            return None
+        try:
+            return os.path.getmtime(item.local)
+        except OSError:
+            return None
+
+    def _date_local(self, item: TransferItem, path: str) -> None:
+        """Give a downloaded file the date it has on the server.
+
+        Dated by its arrival instead, it looks newer than the original to
+        every comparison by time, and changed to the next upload of it - which
+        then fetches a backup of a file that is identical.
+        """
+        if not self._options.preserve_times or not item.modified:
+            return
+        try:
+            os.utime(path, (item.modified, item.modified))
+        except (OSError, OverflowError, ValueError):
+            pass  # cosmetic here too
 
     def _verify(self, fs: RemoteFS, item: TransferItem) -> None:
         if not self._options.verify:
@@ -1220,7 +1512,7 @@ class TransferPool:
 
     def _finish(self, item: TransferItem, state: JobState, *, error: str = "") -> None:
         with self._condition:
-            item.state = state
+            self._set_state(item, state)
             item.error = error
             item.finished_at = time.monotonic()
             if state == JobState.DONE and item.size:
@@ -1234,6 +1526,27 @@ class TransferPool:
             self._events.idle(self.stats())
 
 
+def _signature(path: str) -> tuple[int, int] | None:
+    """Enough of a local file to know it by later. None when it is not there."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return found.st_size, found.st_mtime_ns
+
+
+def _begins_with(path: str, part: str) -> bool:
+    """Whether the file ``path`` starts with everything that is in ``part``."""
+    try:
+        with open(path, "rb") as whole, open(part, "rb") as piece:
+            while chunk := piece.read(1 << 20):
+                if whole.read(len(chunk)) != chunk:
+                    return False
+    except OSError:
+        return False
+    return True
+
+
 def _resume_note(item: TransferItem) -> str:
     """What the queue row should say about a transfer picking up mid-file."""
     if item.resumed_from <= 0:
@@ -1242,6 +1555,12 @@ def _resume_note(item: TransferItem) -> str:
         percent = int(item.resumed_from * 100 / item.size)
         return f"resuming at {percent}%"
     return "resuming"
+
+
+def _login_refused(exc: BaseException) -> bool:
+    """Whether the server answered and said no, rather than not answering."""
+    names = {kind.__name__ for kind in type(exc.__cause__).__mro__}
+    return bool(names & {"AuthenticationException", "BadHostKeyException", "error_perm"})
 
 
 def _worth_retrying(error: str) -> bool:
@@ -1258,6 +1577,13 @@ def _worth_retrying(error: str) -> bool:
 
 
 # ----- building a queue ---------------------------------------------------
+def _big_first(items: list[TransferItem]) -> list[TransferItem]:
+    """The batch with its big files in front, largest first; see BIG_FILE."""
+    return sorted(
+        items, key=lambda item: -item.size if item.size >= BIG_FILE else 0
+    )
+
+
 def expand_local(
     fs: RemoteFS,
     sources: list[tuple[str, bool]],
@@ -1306,35 +1632,64 @@ def _walk_local_dir(
     skipped: list[str],
     priority: int,
 ) -> None:
-    """Plan one local directory tree into upload items."""
-    for current, dirnames, filenames in os.walk(root):
-        rel = local_relative(root, current)
-        rel = "" if rel == "." else rel
-        keep: list[str] = []
-        for name in sorted(dirnames):
+    """Plan one local directory tree into upload items.
+
+    Sizes come with the listing. Asking for each by path instead is a call per
+    file, which on a network drive is a round trip per file.
+    """
+    stack = [("", root)]
+    while stack:
+        rel, current = stack.pop()
+        folders: list[tuple[str, str, bool]] = []
+        files: list[os.DirEntry] = []
+        try:
+            with os.scandir(current) as listing:
+                for entry in listing:
+                    if _is_dir(entry):
+                        folders.append((entry.name, entry.path, entry.is_symlink()))
+                    else:
+                        files.append(entry)
+        except OSError:
+            continue  # unreadable here: there is nothing to send from it
+        inside: list[tuple[str, str]] = []
+        for name, full, is_link in sorted(folders):
             child_rel = f"{rel}/{name}" if rel else name
-            full = os.path.join(current, name)
-            if rules.is_ignored(child_rel, is_dir=True) or os.path.islink(full):
+            if rules.is_ignored(child_rel, is_dir=True) or is_link:
                 skipped.append(full)
                 continue
-            keep.append(name)
             directories.append(fs.join(remote_root, child_rel))
-        dirnames[:] = keep
-        for name in sorted(filenames):
-            child_rel = f"{rel}/{name}" if rel else name
-            full = os.path.join(current, name)
+            inside.append((child_rel, full))
+        for entry in sorted(files, key=lambda entry: entry.name):
+            child_rel = f"{rel}/{entry.name}" if rel else entry.name
             if rules.is_ignored(child_rel):
-                skipped.append(full)
+                skipped.append(entry.path)
                 continue
             items.append(
                 TransferItem(
                     upload=True,
-                    local=full,
+                    local=entry.path,
                     remote=fs.join(remote_root, child_rel),
-                    size=_local_size(full),
+                    size=_entry_size(entry),
                     priority=priority,
                 )
             )
+        stack.extend(reversed(inside))
+
+
+def _is_dir(entry: os.DirEntry) -> bool:
+    try:
+        return entry.is_dir()
+    except OSError:
+        return False
+
+
+def _entry_size(entry: os.DirEntry) -> int:
+    try:
+        if entry.is_symlink():
+            return os.path.getsize(entry.path)
+        return entry.stat().st_size
+    except OSError:
+        return 0
 
 
 def expand_remote(
@@ -1344,82 +1699,102 @@ def expand_remote(
     *,
     rules: IgnoreRules | None = None,
     priority: int = PRIORITY_NORMAL,
+    landing: localnames.Landing | None = None,
 ) -> tuple[list[TransferItem], list[str], list[str]]:
     """Walk remote selections into download items.
 
     Returns (items, local directories to create, skipped paths). The walk uses
     ``fs`` - the navigation connection - so the pool's own connections stay
     free for the transfers themselves.
+
+    A name that cannot be used here, or that would lead out of ``local_base``,
+    is among the skipped as a :class:`localnames.LeftOut`. Several calls that
+    make one download share a ``landing``, so that no two files of it land on
+    each other.
     """
     rules = rules or IgnoreRules.empty()
     items: list[TransferItem] = []
     directories: list[str] = []
     skipped: list[str] = []
+    landing = landing or localnames.Landing()
+
+    def add(path: str, local: str, size: int, modified: float | None) -> None:
+        clash = landing.clash(local, path)
+        if clash:
+            skipped.append(localnames.LeftOut(path, clash))
+            return
+        items.append(
+            TransferItem(
+                upload=False,
+                local=local,
+                remote=path,
+                size=size,
+                priority=priority,
+                modified=modified,
+            )
+        )
+
+    wanted: list[tuple[str, str, bool]] = []
     for path, is_dir in sources:
         name = fs.basename(path)
         if rules.is_ignored(name, is_dir=is_dir):
             skipped.append(path)
             continue
+        problem = localnames.problem(name, local_base)
+        if problem:
+            skipped.append(localnames.LeftOut(path, problem))
+            continue
+        wanted.append((path, os.path.join(local_base, name), is_dir))
+    facts = _stat_many(fs, [path for path, _local, is_dir in wanted if not is_dir])
+    for path, target, is_dir in wanted:
         if not is_dir:
-            items.append(
-                TransferItem(
-                    upload=False,
-                    local=os.path.join(local_base, name),
-                    remote=path,
-                    size=_remote_size(fs, path),
-                    priority=priority,
-                )
+            found = facts[path]
+            add(
+                path,
+                target,
+                found.size if found else 0,
+                found.modified if found else None,
             )
             continue
-        target = os.path.join(local_base, name)
         directories.append(target)
-        _walk_remote_dir(fs, path, target, rules, items, directories, skipped, priority)
+        for current, entries in fs.walk(path):
+            rel = relative_posix(path, current)
+            local_dir = os.path.join(target, *rel.split("/")) if rel else target
+            entering = []
+            for entry in entries:
+                child = fs.join(current, entry.name)
+                child_rel = f"{rel}/{entry.name}" if rel else entry.name
+                if rules.is_ignored(child_rel, is_dir=entry.is_dir):
+                    skipped.append(child)
+                    continue
+                problem = localnames.problem(entry.name, local_dir)
+                if problem:
+                    skipped.append(localnames.LeftOut(child, problem))
+                    continue
+                local = os.path.join(local_dir, entry.name)
+                if not entry.is_dir:
+                    add(child, local, entry.size, entry.modified)
+                elif not entry.is_link:
+                    directories.append(local)
+                    entering.append(entry)
+            # Only what is wanted is walked into: a node_modules the rules
+            # leave out used to be listed to the bottom first.
+            entries[:] = entering
     return items, directories, skipped
 
 
-def _walk_remote_dir(
-    fs: RemoteFS,
-    root: str,
-    local_root: str,
-    rules: IgnoreRules,
-    items: list[TransferItem],
-    directories: list[str],
-    skipped: list[str],
-    priority: int,
-) -> None:
-    """Plan one remote directory tree into download items."""
-    for current, entries in fs.walk(root):
-        rel = relative_posix(root, current)
-        local_dir = os.path.join(local_root, rel.replace("/", os.sep)) if rel else local_root
-        for entry in entries:
-            child_rel = f"{rel}/{entry.name}" if rel else entry.name
-            if rules.is_ignored(child_rel, is_dir=entry.is_dir):
-                skipped.append(fs.join(current, entry.name))
-                continue
-            if entry.is_dir:
-                if not entry.is_link:
-                    directories.append(os.path.join(local_dir, entry.name))
-                continue
-            items.append(
-                TransferItem(
-                    upload=False,
-                    local=os.path.join(local_dir, entry.name),
-                    remote=fs.join(current, entry.name),
-                    size=entry.size,
-                    priority=priority,
-                )
-            )
+def _stat_many(fs: RemoteFS, paths: list[str]) -> dict[str, RemoteStat | None]:
+    """What each path is, asking about a batch of them at a time."""
+    found: dict[str, RemoteStat | None] = {}
+    for first in range(0, len(paths), STAT_BATCH):
+        batch = paths[first:first + STAT_BATCH]
+        answers = [fs.stat_ahead(path) for path in batch]
+        found.update((path, answer()) for path, answer in zip(batch, answers))
+    return found
 
 
 def _local_size(path: str) -> int:
     try:
         return os.path.getsize(path)
     except OSError:
-        return 0
-
-
-def _remote_size(fs: RemoteFS, path: str) -> int:
-    try:
-        return fs.stat(path).size
-    except TransferError:
         return 0

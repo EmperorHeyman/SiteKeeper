@@ -378,6 +378,7 @@ class FTPFileSystem(RemoteFS):
         progress: ProgressCallback | None = None,
         *,
         resume_from: int = 0,
+        mtime: float | None = None,  # FTP dates a file by name, afterwards
     ) -> None:
         ftp = self._require()
         try:
@@ -385,7 +386,7 @@ class FTPFileSystem(RemoteFS):
         except OSError as exc:
             raise TransferError(_describe(exc)) from exc
         start = resume_from if resume_from > 0 and self._has_rest else 0
-        if start >= total:
+        if start and start >= total:
             return  # everything is already up there
         transferred = start
 

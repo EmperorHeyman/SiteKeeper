@@ -22,7 +22,7 @@ from __future__ import annotations
 import time
 from datetime import datetime
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -75,6 +75,12 @@ _ORIGINS = {
 #: second argument threaded through the worker and its signals. Chosen
 #: because it cannot occur in a commit subject, unlike anything printable.
 _NOTE_SEP = "\x1f"
+
+#: Milliseconds between two rounds of drawing, and the seconds one may take.
+DRAW_EVERY = 40
+DRAW_BUDGET = 0.015
+#: Seconds between two counts of a batch, at the least.
+COUNT_EVERY = 0.2
 
 #: How much of a note the headline shows before it crowds out the columns.
 #: The whole of it is on the tooltip either way.
@@ -144,6 +150,14 @@ class TransferQueuePanel(QWidget):
         #: submission can tell whether it belongs to the same headline.
         self._batch_minute = ""
         self._batch_origin = ""
+        # Updates arrive by the thousand and are drawn in slices. Only the
+        # latest of each file is kept, with the batch it arrived under.
+        self._pending: dict[str, tuple[object, QTreeWidgetItem | None]] = {}
+        self._stale: list[QTreeWidgetItem] = []  # batches to be counted again
+        self._count_after = 0.0
+        self._draw = QTimer(self)
+        self._draw.setSingleShot(True)
+        self._draw.timeout.connect(self._draw_some)
         self._paused = False
         self._dark = True
         self._colours = _state_colours(True)
@@ -364,13 +378,57 @@ class TransferQueuePanel(QWidget):
         self._placeholder = None
 
     def update_item(self, item) -> None:
-        """Insert or refresh one queue entry."""
+        """Insert or refresh one queue entry, a moment from now.
+
+        Not at once: a queue of small files changes hundreds of rows a second,
+        and drawing each change - with a recount of its whole batch - as it
+        came kept the window from answering for ten seconds at a time.
+        """
+        if item.id not in self._rows and self._batch is None:
+            self.start_batch(1)
+        waiting = self._pending.pop(item.id, None)
+        self._pending[item.id] = (item, waiting[1] if waiting else self._batch)
+        if not self._draw.isActive():
+            self._draw.start(DRAW_EVERY)
+
+    def flush(self) -> None:
+        """Draw everything that is waiting, now."""
+        self._draw.stop()
+        self._draw_some(budget=None)
+
+    def _draw_some(self, budget: float | None = DRAW_BUDGET) -> None:
+        """Draw waiting updates for ``budget`` seconds, then let go."""
+        started = time.monotonic()
+        self._tree.setUpdatesEnabled(False)
+        try:
+            while self._pending:
+                item_id = next(iter(self._pending))
+                self._draw_item(*self._pending.pop(item_id))
+                if budget is not None and time.monotonic() - started > budget:
+                    break
+            now = time.monotonic()
+            if self._stale and (budget is None or now >= self._count_after):
+                for group in self._stale:
+                    self._refresh_batch(group)
+                self._stale.clear()
+                # A count looks at every row of the batch, so the longer it
+                # takes the less often it is made: never over a tenth of it.
+                spent = time.monotonic() - now
+                self._count_after = now + max(COUNT_EVERY, 10 * spent)
+        finally:
+            self._tree.setUpdatesEnabled(True)
+        if self._pending or self._stale:
+            self._draw.start(DRAW_EVERY)
+
+    def _draw_item(self, item, batch: QTreeWidgetItem | None) -> None:
         self._clear_placeholder()
         row = self._rows.get(item.id)
         if row is None:
-            if self._batch is None:
-                self.start_batch(1)
-            row = QTreeWidgetItem(self._batch)
+            if batch is None or self._tree.indexOfTopLevelItem(batch) < 0:
+                if self._batch is None:
+                    self.start_batch(1)
+                batch = self._batch
+            row = QTreeWidgetItem(batch)
             row.setFlags(
                 Qt.ItemFlag.ItemIsEnabled
                 | Qt.ItemFlag.ItemIsSelectable
@@ -389,7 +447,9 @@ class TransferQueuePanel(QWidget):
             row.setForeground(4, QColor(colour))
         row.setToolTip(0, f"{item.source}  →  {item.destination}")
         row.setToolTip(4, item.error or item.note or "")
-        self._refresh_batch(row.parent())
+        group = row.parent()
+        if group is not None and not any(group is known for known in self._stale):
+            self._stale.append(group)
 
     def update_stats(self, stats: dict) -> None:
         """The header line: how far along, how fast, and how much longer.
@@ -439,6 +499,9 @@ class TransferQueuePanel(QWidget):
         self._pause_btn.setText("Resume" if paused else "Pause")
 
     def clear(self) -> None:
+        self._draw.stop()
+        self._pending.clear()
+        self._stale.clear()
         self._tree.clear()
         self._rows.clear()
         self._placeholder = None
@@ -450,8 +513,12 @@ class TransferQueuePanel(QWidget):
 
     def remove_finished(self) -> None:
         """Drop finished rows locally (the pool has already forgotten them)."""
+        latest = {key: item.state.value for key, (item, _) in self._pending.items()}
+        for item_id, state in latest.items():
+            if state in _FINISHED:
+                del self._pending[item_id]
         for item_id, row in list(self._rows.items()):
-            if row.data(0, _STATE_ROLE) not in _FINISHED:
+            if latest.get(item_id, row.data(0, _STATE_ROLE)) not in _FINISHED:
                 continue
             parent = row.parent()
             if parent is not None:
@@ -470,6 +537,7 @@ class TransferQueuePanel(QWidget):
                 self._tree.takeTopLevelItem(index)
             if group is self._batch:
                 self._batch = None
+        self._stale.clear()  # every batch left has just been counted
         self._show_placeholder()
 
     def set_theme(self, dark: bool) -> None:

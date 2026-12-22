@@ -14,7 +14,9 @@ corrected ones replace them as they arrive.
 from __future__ import annotations
 
 import os
+import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from mysql_runner.transfer.base import Capability, RemoteEntry, RemoteFS, TransferError
@@ -48,46 +50,58 @@ class FolderStats:
 
 
 class FolderStatsCache:
-    """Per-session memo of folder summaries, keyed by side and path."""
+    """Per-session memo of folder summaries, keyed by side and path.
+
+    Used from the window and from the threads that measure, hence the lock.
+    """
 
     def __init__(self, ttl: float = CACHE_TTL) -> None:
         self._ttl = ttl
+        self._lock = threading.Lock()
         self._values: dict[tuple[str, str], tuple[float, FolderStats]] = {}
 
     def get(self, side: str, path: str) -> FolderStats | None:
-        found = self._values.get((side, path))
-        if found is None:
-            return None
-        stamp, stats = found
-        if time.monotonic() - stamp > self._ttl:
-            del self._values[(side, path)]
-            return None
-        return stats
+        with self._lock:
+            found = self._values.get((side, path))
+            if found is None:
+                return None
+            stamp, stats = found
+            if time.monotonic() - stamp > self._ttl:
+                del self._values[(side, path)]
+                return None
+            return stats
 
     def put(self, side: str, path: str, stats: FolderStats) -> None:
-        self._values[(side, path)] = (time.monotonic(), stats)
+        with self._lock:
+            self._values[(side, path)] = (time.monotonic(), stats)
 
     def invalidate(self, side: str = "", path: str = "") -> None:
         """Forget one path (and its descendants), one side, or everything."""
-        if not side:
-            self._values.clear()
-            return
-        if not path:
-            for key in [k for k in self._values if k[0] == side]:
+        with self._lock:
+            if not side:
+                self._values.clear()
+                return
+            if not path:
+                for key in [k for k in self._values if k[0] == side]:
+                    del self._values[key]
+                return
+            prefix = path.rstrip("/") + "/"
+            for key in [
+                k
+                for k in self._values
+                if k[0] == side and (k[1] == path or k[1].startswith(prefix))
+            ]:
                 del self._values[key]
-            return
-        prefix = path.rstrip("/") + "/"
-        for key in [
-            k
-            for k in self._values
-            if k[0] == side and (k[1] == path or k[1].startswith(prefix))
-        ]:
-            del self._values[key]
 
 
 # ----- local --------------------------------------------------------------
-def local_folder_stats(path: str, *, max_entries: int = MAX_ENTRIES) -> FolderStats:
-    """Summarise a local directory tree."""
+def local_folder_stats(
+    path: str,
+    *,
+    max_entries: int = MAX_ENTRIES,
+    stop: Callable[[], bool] = lambda: False,
+) -> FolderStats | None:
+    """Summarise a local directory tree. None when ``stop`` said to give up."""
     size = 0
     files = 0
     dirs = 0
@@ -95,6 +109,8 @@ def local_folder_stats(path: str, *, max_entries: int = MAX_ENTRIES) -> FolderSt
     seen = 0
     truncated = False
     for current, dirnames, filenames in os.walk(path):
+        if stop():
+            return None
         dirs += len(dirnames)
         for name in filenames:
             seen += 1

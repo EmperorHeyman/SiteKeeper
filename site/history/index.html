@@ -185,18 +185,19 @@ footer {
     <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M10 3.2v9.6M6.2 9.2 10 13l3.8-3.8M4 16.6h12"/>
     </svg>
-    <span class="get-label"><span data-l="en">Download 1.17.1</span><span data-l="cs">Stáhnout 1.17.1</span></span>
+    <span class="get-label"><span data-l="en">Download 1.18.0</span><span data-l="cs">Stáhnout 1.18.0</span></span>
   </a>
 </header>
 
 <main>
-  <p class="eyebrow"><span data-l="en">Sitekeeper · 30 releases</span><span data-l="cs">Sitekeeper · 30 vydání</span></p>
+  <p class="eyebrow"><span data-l="en">Sitekeeper · 31 releases</span><span data-l="cs">Sitekeeper · 31 vydání</span></p>
   <h1><span data-l="en">Update history</span><span data-l="cs">Historie verzí</span></h1>
   <p class="lede">
     <span data-l="en">What changed in each version, newest first. Installed copies update themselves from 1.16.0 on; the full story of every change is in the <a href="https://github.com/EmperorHeyman/SiteKeeper/blob/main/CHANGELOG.md">CHANGELOG</a>.</span>
     <span data-l="cs">Co se změnilo v&nbsp;jednotlivých verzích, od nejnovější. Nainstalované kopie se od verze 1.16.0 aktualizují samy; podrobný popis každé změny najdete v&nbsp;souboru <a href="https://github.com/EmperorHeyman/SiteKeeper/blob/main/CHANGELOG.md">CHANGELOG</a>.</span>
   </p>
   <nav class="jump" aria-label="Versions">
+    <a class="pill" href="#v1-18-0">1.18.0</a>
     <a class="pill" href="#v1-17-1">1.17.1</a>
     <a class="pill" href="#v1-17-0">1.17.0</a>
     <a class="pill" href="#v1-16-5">1.16.5</a>
@@ -229,9 +230,47 @@ footer {
     <a class="pill" href="#v1-0-3">1.0.3</a>
   </nav>
 
+  <article class="release" id="v1-18-0">
+    <header>
+      <h2><a href="#v1-18-0">1.18.0</a> <span class="pill new"><span data-l="en">latest</span><span data-l="cs">nejnovější</span></span></h2>
+      <p class="date"><span data-l="en">22 December 2026</span><span data-l="cs">22.&nbsp;prosince 2026</span></p>
+    </header>
+    <div class="changes">
+      <h3 class="kind-fixed"><span data-l="en">Fixed</span><span data-l="cs">Opravy</span></h3>
+      <ul>
+        <li><span data-l="en">Closing Sitekeeper during a transfer could crash it</span><span data-l="cs">Zavření Sitekeeperu během přenosu ho mohlo shodit</span></li>
+        <li><span data-l="en">A server that was known could be reported as never connected to.</span><span data-l="cs">Známý server se mohl ohlásit jako ten, ke kterému se ještě nikdo nepřipojil.</span></li>
+        <li><span data-l="en">Measuring local folders stops when nobody needs it.</span><span data-l="cs">Měření místních složek skončí, když už ho nikdo nepotřebuje.</span></li>
+        <li><span data-l="en">The window no longer freezes while a long queue runs.</span><span data-l="cs">Okno už při dlouhé frontě nezamrzá.</span></li>
+        <li><span data-l="en">An unexpected error in one file no longer leaves the queue running for ever.</span><span data-l="cs">Nečekaná chyba u jednoho souboru už nenechá frontu běžet donekonečna.</span></li>
+        <li><span data-l="en">A server that goes away for a moment no longer fails the whole queue.</span><span data-l="cs">Server, který na chvíli vypadne, už nepoloží celou frontu.</span></li>
+        <li><span data-l="en">A tab that lost its connection could stay "Not connected."</span><span data-l="cs">Karta, která ztratila spojení, mohla zůstat ve stavu „Not connected.“</span></li>
+        <li><span data-l="en">Closing a tab closes its connections.</span><span data-l="cs">Zavřená karta zavře i svá připojení.</span></li>
+        <li><span data-l="en">An upload the server refused partway could replace the live file with half of the new one, and be reported as done.</span><span data-l="cs">Nahrávání, které server v půlce odmítl, mohlo nahradit živý soubor polovinou nového a ohlásit se jako hotové.</span></li>
+        <li><span data-l="en">A connection lost while the old version was being fetched cost the backup.</span><span data-l="cs">Spojení ztracené při stahování staré verze připravilo o zálohu.</span></li>
+        <li><span data-l="en">A file saved during a long upload waited for it to finish</span><span data-l="cs">Soubor uložený během dlouhého nahrávání čekal na jeho konec</span></li>
+        <li><span data-l="en">Empty files could not be uploaded over FTP.</span><span data-l="cs">Prázdné soubory nešlo nahrát přes FTP.</span></li>
+        <li><span data-l="en">A server can no longer choose where a download lands.</span><span data-l="cs">Server už si nemůže vybrat, kam se stažený soubor uloží.</span></li>
+      </ul>
+      <h3 class="kind-added"><span data-l="en">New</span><span data-l="cs">Novinky</span></h3>
+      <ul>
+        <li><span data-l="en">An unexpected error no longer closes Sitekeeper.</span><span data-l="cs">Nečekaná chyba už Sitekeeper nezavře.</span></li>
+      </ul>
+      <h3 class="kind-changed"><span data-l="en">Changed</span><span data-l="cs">Změny</span></h3>
+      <ul>
+        <li><span data-l="en">SFTP transfers wait far less.</span><span data-l="cs">Přenosy přes SFTP mnohem méně čekají.</span></li>
+        <li><span data-l="en">The last connection stays open for a minute</span><span data-l="cs">Poslední připojení zůstává minutu otevřené</span></li>
+        <li><span data-l="en">Files of 8 MB and over go first</span><span data-l="cs">Soubory od 8 MB jdou první</span></li>
+        <li><span data-l="en">Long queues cost nothing to work through.</span><span data-l="cs">Dlouhé fronty nic nezdržují.</span></li>
+        <li><span data-l="en">Downloaded files keep the server's date</span><span data-l="cs">Stažené soubory si nechají datum ze serveru</span></li>
+        <li><span data-l="en">Ignored folders are not walked into</span><span data-l="cs">Ignorované složky se neprocházejí</span></li>
+      </ul>
+    </div>
+  </article>
+
   <article class="release" id="v1-17-1">
     <header>
-      <h2><a href="#v1-17-1">1.17.1</a> <span class="pill new"><span data-l="en">latest</span><span data-l="cs">nejnovější</span></span></h2>
+      <h2><a href="#v1-17-1">1.17.1</a></h2>
       <p class="date"><span data-l="en">12 December 2026</span><span data-l="cs">12.&nbsp;prosince 2026</span></p>
     </header>
     <div class="changes">
@@ -877,7 +916,7 @@ footer {
 </main>
 
 <footer>
-  <span>Sitekeeper 1.17.1 · <span data-l="en">MIT licensed</span><span data-l="cs">licence MIT</span></span>
+  <span>Sitekeeper 1.18.0 · <span data-l="en">MIT licensed</span><span data-l="cs">licence MIT</span></span>
   <a href="https://rapl-group.eu/">RAPL Group, s.r.o.</a>
   <a href="../"><span data-l="en">Sitekeeper home</span><span data-l="cs">Domů na web Sitekeeperu</span></a>
   <a href="../wiki/"><span data-l="en">Handbook</span><span data-l="cs">Příručka</span></a>

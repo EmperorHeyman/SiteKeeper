@@ -56,7 +56,7 @@ The Mac app is not signed with an Apple developer certificate, so macOS stops it
 
 Or run this once in Terminal instead: `xattr -dr com.apple.quarantine /Applications/Sitekeeper.app`
 
-On a Mac, Sitekeeper always asks for a master password, it has no SQL Server console or WinSCP import, and it does not update itself - new versions are posted here.
+On a Mac, Sitekeeper always asks for a master password and has no SQL Server console or WinSCP import. From 1.17.1 on it updates itself.
 
 {changelog_section(version)}
 """)

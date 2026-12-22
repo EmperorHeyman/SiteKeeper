@@ -6,6 +6,107 @@ All notable changes to Sitekeeper are documented here. This project follows
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-22
+
+### Added
+- **An unexpected error no longer closes Sitekeeper.** One nobody had planned
+  for, in a single row of a list or a click on a menu, used to end the whole
+  program without a word, running transfers and unsaved work included. Now it
+  is written to `errors.log` beside the settings, the status bar says so, and
+  everything else carries on. A crash that cannot be survived, in Windows' or
+  Qt's own code, leaves a trace in `crash.log`.
+
+### Fixed
+- **Closing Sitekeeper during a transfer could crash it**, and so could
+  letting it close for an update. While Qt took its objects apart, a transfer
+  thread that was just finishing could change the list being read: an access
+  violation in `sip`, now and then. The transfers are now given two seconds to
+  finish, and that last step is skipped. Closing is also quicker.
+- **A server that was known could be reported as never connected to.** After
+  every login the list of known servers was emptied and written again, and one
+  of several connections logging in together could read it at that moment. That
+  connection failed, and its session stayed open on the server. The list is
+  now written only when a server is added to it, and in one step.
+- **Measuring local folders stops when nobody needs it.** Every reload of the
+  local side started another walk through everything in it, a whole home folder
+  at times, and none of them ended with the tab. They slowed down the window
+  and the transfers.
+- **The window no longer freezes while a long queue runs.** Every change to a
+  file counted its whole batch again. With 2,500 small files on a fast server
+  the window did not answer for five to ten seconds at a time, and the drawing
+  held the transfers back as well. The upload took 19 seconds and now takes
+  2.5; the download took 37 and now takes 4.6.
+- **An unexpected error in one file no longer leaves the queue running for
+  ever.** That file fails and says why, and the rest go on.
+- **A server that goes away for a moment no longer fails the whole queue.** A
+  lost connection is asked for again with the same pauses as a failed file,
+  where one refusal used to give up on everything still waiting. A login that
+  was turned down is not repeated.
+- **A tab that lost its connection could stay "Not connected."** When the
+  first new login failed too, as it does while a server restarts, everything
+  after it was refused until the tab was closed and opened again. The next
+  click now tries again. And a connection cut while an upload was creating its
+  folders no longer fails every file with *No such file*.
+- **Closing a tab closes its connections.** A tab closed in the middle of a
+  transfer could leave its session logged in on the server until Sitekeeper
+  itself was closed, one for nearly every tab.
+- **An upload the server refused partway could replace the live file with half
+  of the new one, and be reported as done.** Over SFTP, a full disk or an
+  account over its quota answers the write with an error, and Paramiko discards
+  that answer when writes are sent ahead of their replies. Reproduced against
+  OpenSSH with a 2 MB file and 1 MB of space: the queue said *done*, and the
+  good file on the server had been swapped for the first 1,044,480 bytes. Every
+  write is now answered for before the rename. The transfer fails and says how
+  much was stored and why that may be, the live file is untouched, and the
+  half-written scratch copy is removed. Undo and the deploy marker, which write
+  the same way, are covered too. An upload picked up again after a lost
+  connection carries on from the last byte the server confirmed, not from the
+  size of what is there, which can have a hole in it.
+- **A connection lost while the old version was being fetched cost the
+  backup.** The retry replaced the file with nothing kept. It now fetches the
+  old version again first, and replaces nothing until it has it. *Retry* on a
+  failed upload keeps whatever is on the server by then, too.
+- **A file saved during a long upload waited for it to finish** when that was
+  the only transfer running. It now gets a connection of its own.
+- **Empty files could not be uploaded over FTP.** Nothing was sent, and the
+  rename that followed failed with *550 No such file*.
+- **A server can no longer choose where a download lands.** A file name is
+  whatever the server says it is, and on Windows one such as `..\..\x.bat` or
+  `C:x` names a place outside the folder being downloaded to. Names like that
+  are left out and listed with the reason, as are ones this computer cannot
+  store (`what?.txt`, `nul`), a second file whose name differs only in
+  capitals, which used to overwrite the first, and Windows' own short names:
+  `IMPORT~1.PHP` used to replace `important-config.php`. The copies kept for
+  *Undo* are held to the same rule.
+
+### Changed
+- **SFTP transfers wait far less.** Requests are now sent without waiting for
+  the answer to the one before, for small files as well as large. Measured
+  against OpenSSH with a 40 ms round trip and the default six connections:
+
+  | | 1.17.1 | 1.18.0 |
+  |---|---|---|
+  | Upload 150 new files of 24 KB | 6.8 s | 3.5 s |
+  | The same over existing files, keeping backups | 12.9 s | 5.6 s |
+  | Download those 150 files | 6.8 s | 2.5 s |
+  | Save one open file | 0.90 s | 0.12 s |
+  | Work out what is in a folder of 67 folders | 10.9 s | 0.6 s |
+  | 300 small files and one of 40 MB | 14.9 s | 7.0 s |
+
+- **The last connection stays open for a minute** after the queue empties, so
+  the next save does not log in again. The others close at once, as before.
+  After a few seconds without work it is asked whether it is still there, so a
+  changed network costs a new login rather than a long wait.
+- **Files of 8 MB and over go first** in a batch, so that one is not left
+  running alone at the end. *Transfer next* and dragging rows still decide.
+- **Long queues cost nothing to work through.** Finding the next file meant
+  looking at all of them: 6.8 seconds for 10,000 files, now 0.2. Reading a
+  local folder before an upload is about five times faster on a network drive.
+- **Downloaded files keep the server's date**, as uploads already did. The
+  setting is now *Keep the modified date of files, uploading and downloading*,
+  and over SFTP it no longer costs a round trip.
+- **Ignored folders are not walked into** when planning a download.
+
 ## [1.17.1] - 2026-12-12
 
 ### Added

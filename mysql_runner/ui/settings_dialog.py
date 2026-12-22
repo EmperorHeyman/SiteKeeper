@@ -302,15 +302,14 @@ class SettingsDialog(QDialog):
         self._verify = QCheckBox("Check each upload by comparing digests afterwards")
         self._verify.setChecked(settings.verify_uploads)
         self._preserve_times = QCheckBox(
-            "Give uploaded files the same modified date as your local copy"
+            "Keep the modified date of files, uploading and downloading"
         )
         self._preserve_times.setChecked(settings.preserve_times)
         self._preserve_times.setToolTip(
-            "Costs one round trip per file. On a deploy of thousands of small "
-            "files that is roughly a seventh of the whole thing, because such "
-            "a deploy is limited by round trips rather than by bandwidth. "
-            "Syncs compare content now, so turning this off changes nothing "
-            "except the dates shown on the server."
+            "Over SFTP the date travels with the file and costs nothing. Over "
+            "FTP it takes one round trip per file, which adds up on an upload "
+            "of thousands of small ones. Uploading again is faster with it: a "
+            "file with the same size and date needs no backup first."
         )
         self._guard = QCheckBox("Ask before anything destructive on production")
         self._guard.setChecked(settings.production_guard)

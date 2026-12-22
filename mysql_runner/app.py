@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import getpass
 import hashlib
+import os
 import sys
+import threading
+import time
+from typing import NoReturn
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QGuiApplication, QIcon
@@ -14,6 +18,7 @@ from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6 import QtWebEngineWidgets  # noqa: F401
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
+from mysql_runner.crashguard import CrashGuard
 from mysql_runner.crypto import dpapi
 from mysql_runner.crypto import vault as vault_mod
 from mysql_runner.paths import resource_path
@@ -27,6 +32,10 @@ from mysql_runner.ui.master_password_dialog import (
     CreateMasterPasswordDialog,
     UnlockDialog,
 )
+
+
+#: Seconds that threads still at work get to finish once the window is gone.
+EXIT_PATIENCE = 2.0
 
 
 def _create_vault() -> vault_mod.Vault | None:
@@ -201,6 +210,10 @@ def run() -> int:
         except Exception:
             pass
 
+    # Before any window exists: from here on an unexpected error is written
+    # down and reported, where PyQt would otherwise end the process.
+    guard = CrashGuard().install()
+
     settings = Settings.load()
     # One stylesheet for the whole application, so tabs, dialogs and tables
     # match instead of each carrying its own idea of the theme.
@@ -213,6 +226,13 @@ def run() -> int:
     idle_watcher = IdleWatcher(effective_idle_minutes(settings))
     app.installEventFilter(idle_watcher)
     idle_watcher.idle.connect(lambda: _invoke(lock_holder.get("on_lock")))
+
+    def on_error(text: str) -> None:
+        window = window_holder.get("window")
+        if window is not None:
+            window.statusBar().showMessage(text, 15000)
+
+    guard.happened.connect(on_error)
 
     def on_settings_changed() -> None:
         # Re-arm the idle watcher whenever the timeout preference changes.
@@ -294,7 +314,31 @@ def run() -> int:
     code = app.exec()
     if claim_server is not None:
         claim_server.close()
-    return code
+    _finish(code)
+
+
+def _finish(code: int) -> NoReturn:
+    """End the process here, once the threads still at work have finished.
+
+    Not by returning. On its way out PyQt goes through its table of every live
+    object, and lets other threads run as it does. A thread that wakes up just
+    then - the last of a transfer, a login that waited for its answer - can
+    have the table moved while it is being read, which is an access violation.
+    Closing Sitekeeper in the middle of a transfer, or for an update, crashed
+    that way now and then. All that is worth keeping is on disk before the
+    window closes, so there is nothing to lose by skipping the walk.
+    """
+    me = threading.get_ident()
+    deadline = time.monotonic() + EXIT_PATIENCE
+    # Long enough for sessions to be closed and scratch files to be removed.
+    while any(ident != me for ident in sys._current_frames()):
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.02)
+    for stream in (sys.stdout, sys.stderr):  # None in a windowed build
+        if stream is not None:
+            stream.flush()
+    os._exit(code)
 
 
 def _invoke(callback) -> None:

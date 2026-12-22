@@ -22,6 +22,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
+import threading
+import time
 
 from mysql_runner.paths import known_hosts_path
 from mysql_runner.transfer.base import TransferError
@@ -33,6 +36,11 @@ PROMPT = "prompt"
 
 #: The port that needs no mention in a known_hosts entry.
 DEFAULT_PORT = 22
+
+#: One at a time in this process. Six connections log in at once, and Paramiko
+#: writes the file by emptying it first: whoever read it just then found that
+#: no server had ever been connected to.
+_file_lock = threading.RLock()
 
 
 class HostKeyUnknown(TransferError):
@@ -86,35 +94,65 @@ def friendly_type(name: str) -> str:
     return cleaned.upper() or "unknown"
 
 
+def _insistently(action) -> None:
+    """Do ``action``, again if another process has the file open just now."""
+    for attempt in range(20):
+        try:
+            return action()
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.025)
+
+
+def load_into(store) -> None:
+    """Read known_hosts into ``store``, anything with a Paramiko ``load``."""
+    path = known_hosts_path()
+    with _file_lock:
+        if path.exists():
+            _insistently(lambda: store.load(str(path)))
+
+
+def _save(store) -> None:
+    """Put a new known_hosts in place of the old one, whole or not at all."""
+    path = known_hosts_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fresh = path.with_name(f"{path.name}.{os.getpid()}.new")
+    try:
+        store.save(str(fresh))
+        _insistently(lambda: os.replace(fresh, path))
+    finally:
+        fresh.unlink(missing_ok=True)
+
+
 def trust(host: str, port: int, key) -> None:
     """Record a host key, so this connection is not questioned again."""
+    _record(entry_name(host, port), key)
+
+
+def _record(name: str, key) -> None:
     import paramiko
 
-    path = known_hosts_path()
-    store = paramiko.HostKeys()
-    if path.exists():
+    with _file_lock:
+        store = paramiko.HostKeys()
         try:
-            store.load(str(path))
-        except (OSError, paramiko.SSHException):
+            load_into(store)
+        except (OSError, UnicodeDecodeError, paramiko.SSHException):
             # A corrupt file must not stop somebody trusting a server; what is
             # unreadable is rewritten rather than kept.
             store = paramiko.HostKeys()
-    store.add(entry_name(host, port), key.get_name(), key)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    store.save(str(path))
+        store.add(name, key.get_name(), key)
+        _save(store)
 
 
 def is_known(host: str, port: int) -> bool:
     """Whether anything has been recorded for this host at all."""
     import paramiko
 
-    path = known_hosts_path()
-    if not path.exists():
-        return False
     store = paramiko.HostKeys()
     try:
-        store.load(str(path))
-    except (OSError, paramiko.SSHException):
+        load_into(store)
+    except (OSError, UnicodeDecodeError, paramiko.SSHException):
         return False
     return store.lookup(entry_name(host, port)) is not None
 
@@ -127,24 +165,22 @@ def forget(host: str, port: int) -> bool:
     """
     import paramiko
 
-    path = known_hosts_path()
-    if not path.exists():
-        return False
-    store = paramiko.HostKeys()
-    try:
-        store.load(str(path))
-    except (OSError, paramiko.SSHException):
-        return False
-    name = entry_name(host, port)
-    if store.lookup(name) is None:
-        return False
-    # HostKeys has no remove(); rebuild without the entries naming this host.
-    kept = paramiko.HostKeys()
-    for entry in store._entries:  # noqa: SLF001 - the only way in
-        if name not in entry.hostnames:
-            for hostname in entry.hostnames:
-                kept.add(hostname, entry.key.get_name(), entry.key)
-    kept.save(str(path))
+    with _file_lock:
+        store = paramiko.HostKeys()
+        try:
+            load_into(store)
+        except (OSError, UnicodeDecodeError, paramiko.SSHException):
+            return False
+        name = entry_name(host, port)
+        if store.lookup(name) is None:
+            return False
+        # HostKeys has no remove(); rebuild without the entries for this host.
+        kept = paramiko.HostKeys()
+        for entry in store._entries:  # noqa: SLF001 - the only way in
+            if name not in entry.hostnames:
+                for hostname in entry.hostnames:
+                    kept.add(hostname, entry.key.get_name(), entry.key)
+        _save(kept)
     return True
 
 
@@ -153,7 +189,18 @@ def policy(mode: str):
     import paramiko
 
     if mode == AUTO:
-        return paramiko.AutoAddPolicy()
+
+        class _Remember(paramiko.MissingHostKeyPolicy):
+            """Record the key and carry on."""
+
+            def missing_host_key(self, client, hostname, key):
+                client.get_host_keys().add(hostname, key.get_name(), key)
+                try:
+                    _record(hostname, key)
+                except OSError:
+                    pass  # a convenience; the login does not depend on it
+
+        return _Remember()
 
     class _AskFirst(paramiko.MissingHostKeyPolicy):
         """Stop and hand the question back to whoever asked to connect."""

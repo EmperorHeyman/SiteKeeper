@@ -97,7 +97,7 @@ from mysql_runner.transfer.gitwatch import (
     head_ref,
 )
 from mysql_runner.transfer.hashing import DiffStatus
-from mysql_runner.transfer import hostkeys
+from mysql_runner.transfer import hostkeys, localnames
 from mysql_runner.transfer.history import HistoryStore
 from mysql_runner.transfer.shellhistory import ShellHistory
 from mysql_runner.transfer.ignore import (
@@ -1781,6 +1781,8 @@ class FileManagerTab(QWidget):
         self._history_store = HistoryStore()
         self._snippets = SnippetLibrary()
         self._stats_cache = FolderStatsCache()
+        #: Set to end the measuring of local folders that is under way.
+        self._stats_stop = threading.Event()
         #: Watches the repository the local pane is inside even when no sync
         #: rule exists, so a commit there can offer itself for pushing.
         self._repo_watcher: GitCommitWatcher | None = None
@@ -2735,6 +2737,11 @@ class FileManagerTab(QWidget):
                 )
             return
 
+        # Only the latest request is of any use, and each can take minutes: a
+        # home folder is most of a disk. What was measured so far is kept.
+        self._stats_stop.set()
+        stop = self._stats_stop = threading.Event()
+
         def measure() -> None:
             found = {}
             for name in names:
@@ -2742,12 +2749,15 @@ class FileManagerTab(QWidget):
                 cached = self._stats_cache.get("local", full)
                 if cached is None:
                     try:
-                        cached = local_folder_stats(full)
+                        cached = local_folder_stats(full, stop=stop.is_set)
                     except OSError:
                         continue
+                    if cached is None:
+                        return
                     self._stats_cache.put("local", full, cached)
                 found[name] = cached
-            self._local_stats_ready.emit(path, found)
+            if not stop.is_set():
+                self._local_stats_ready.emit(path, found)
 
         threading.Thread(target=measure, name="local-stats", daemon=True).start()
 
@@ -2895,6 +2905,10 @@ class FileManagerTab(QWidget):
         # One question up front covers the saves that follow: agreeing to
         # edit a production file is agreeing to upload the edits.
         if not self._confirm_production(f"edit {name} (each save uploads to)"):
+            return
+        problem = localnames.problem(name)
+        if problem:
+            self._set_status(f"{name} cannot be opened here: {problem}.")
             return
         remote = self._remote_child(name)
         local = os.path.join(self._edit_root, uuid.uuid4().hex[:8], name)
@@ -3238,6 +3252,12 @@ class FileManagerTab(QWidget):
         for path, is_dir in items:
             rel = path[len(flatten.rstrip("/")) + 1:] if path.startswith(flatten) else ""
             rel_dir = os.path.dirname(rel)
+            problem = next(
+                filter(None, map(localnames.problem, rel_dir.split("/"))), ""
+            ) if rel_dir else ""
+            if problem:
+                self._set_status(f"Not downloaded: {rel} ({problem}).")
+                continue
             target = os.path.join(local_dir, rel_dir.replace("/", os.sep)) if rel_dir else local_dir
             by_dir.setdefault(target, []).append((path, is_dir))
         if not by_dir:
@@ -6046,6 +6066,9 @@ class FileManagerTab(QWidget):
         for remote, local in pairs:
             if RemoteFS.basename(remote) != os.path.basename(local):
                 return "the download renames the file, which the queue cannot do"
+            problem = localnames.problem(os.path.basename(local))
+            if problem:
+                return f"{remote}: {problem}"
             wanted.append((remote, os.path.abspath(local)))
         if not wanted:
             return "nothing to download"
@@ -6802,7 +6825,8 @@ class FileManagerTab(QWidget):
         local_note = ""
         name = RemoteFS.basename(path)
         candidate = os.path.join(self._local.path, name)
-        if os.path.isfile(candidate):
+        # A name like \\host\share\x would send Windows off to log in there.
+        if not localnames.problem(name) and os.path.isfile(candidate):
             from mysql_runner.transfer.hashing import hash_local_file
 
             try:
@@ -7391,7 +7415,9 @@ class FileManagerTab(QWidget):
             except RuntimeError:
                 pass
         self._dialogs.clear()
+        self._stats_stop.set()
         self._worker.cancel()
+        self._worker.stop_transfers()
         self._worker.cancel_tools()
         # Stop the worker talking back before this widget starts tearing down.
         # A connection attempt still in flight would otherwise deliver its
@@ -7407,6 +7433,13 @@ class FileManagerTab(QWidget):
         self._thread.quit()
         if not self._thread.wait(3000):
             _abandon_thread(self._thread, self._worker)
+        elif self._worker.connected_now():
+            # quit() beat the queued close to the event loop, so the session
+            # is still open. Its thread has finished; closing can take a
+            # moment and this one has a window to look after.
+            threading.Thread(
+                target=self._worker.close_connection, name="close-session", daemon=True
+            ).start()
 
 
 #: Worker threads that outlived the tab that owned them. See _abandon_thread.

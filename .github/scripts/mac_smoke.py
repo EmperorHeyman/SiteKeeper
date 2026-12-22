@@ -23,7 +23,11 @@ sys.path.insert(0, str(ROOT))
 
 # A throwaway home, so the vault, settings and known hosts it creates land
 # nowhere that matters, and no keychain prompt can stall the run.
-os.environ["HOME"] = tempfile.mkdtemp(prefix="sitekeeper-smoke-")
+HOME = tempfile.mkdtemp(prefix="sitekeeper-smoke-")
+# APPDATA as well: Windows pays no attention to HOME, and run there this once
+# put its own vault in place of a real one.
+for name in ("HOME", "APPDATA", "LOCALAPPDATA"):
+    os.environ[name] = HOME
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.null.Keyring"
 
@@ -54,6 +58,7 @@ step("every module imports")
 
 from mysql_runner import updater  # noqa: E402
 from mysql_runner.crypto import vault as vault_mod  # noqa: E402
+from mysql_runner.paths import app_data_dir  # noqa: E402
 from mysql_runner.storage.models import ConnectionKind, ServerProfile  # noqa: E402
 from mysql_runner.storage.settings import Settings  # noqa: E402
 from mysql_runner.storage.store import ServerStore  # noqa: E402
@@ -64,6 +69,8 @@ from mysql_runner.ui.settings_dialog import SettingsDialog  # noqa: E402
 assert updater.supported(), "the updater must be on for a Mac"
 assert updater.can_install_itself()[0] is False, "a source copy must not try to replace itself"
 
+assert Path(HOME) in app_data_dir().parents, f"{app_data_dir()} is not a throwaway folder"
+assert not vault_mod.is_initialized(), "there is a vault here already"
 vault = vault_mod.initialize("smoke-test-password")
 store = ServerStore(vault)
 settings = Settings.load()

@@ -41,6 +41,7 @@ from mysql_runner.transfer.base import RemoteFS, TransferError, Unsupported
 from mysql_runner.transfer import backends, deploymarker, hostkeys
 from mysql_runner.transfer.history import HistoryStore
 from mysql_runner.transfer.ignore import IgnoreRules
+from mysql_runner.transfer.localnames import Landing, LeftOut
 from mysql_runner.transfer.pool import (
     KEPT_EXISTING,
     JobState,
@@ -55,6 +56,9 @@ from mysql_runner.transfer.removal import delete_paths
 
 #: Message used whenever an operation arrives before the connection is up.
 NOT_CONNECTED = "Not connected."
+
+#: Seconds before asking again for the folders of an upload, when cut off.
+FOLDER_PAUSES = (0.5, 1.5)
 
 #: Shortest gap between two status-line messages from one long operation.
 OPS_PROGRESS_INTERVAL = 0.3
@@ -285,6 +289,17 @@ class TransferWorker(QObject):
         if self._pool is not None:
             self._pool.cancel_all()
 
+    def stop_transfers(self) -> None:
+        """End the queue for good. Safe to call from the GUI thread.
+
+        For a tab being closed. The close it also asks for waits its turn on
+        this object's own thread and may never get one, and a queue nobody
+        stopped keeps a connection open for the next file.
+        """
+        pool = self._pool
+        if pool is not None:
+            pool.stop()
+
     def cancel_tools(self) -> None:
         """Ask a long comparison or search to give up."""
         self._tool_cancel = True
@@ -312,6 +327,10 @@ class TransferWorker(QObject):
         self._channels_closing = False
         self.connected.emit(banner)
         self.capabilities_ready.emit(fs.capabilities())
+
+    def connected_now(self) -> bool:
+        """Whether the browsing session is still open."""
+        return self._fs is not None
 
     @pyqtSlot()
     def close_connection(self) -> None:
@@ -374,8 +393,13 @@ class TransferWorker(QObject):
     # click after it failed the same way, and the only way out was closing
     # the tab.
     def _revive(self) -> RemoteFS:
-        """Replace a dead navigation session with a fresh one (or raise)."""
-        fs, self._fs = self._fs, None
+        """Replace a dead navigation session with a fresh one (or raise).
+
+        The dead one stays in place until there is another. Without it the tab
+        counted as never connected, and one login that failed while a server
+        restarted turned every click after it into "Not connected."
+        """
+        fs = self._fs
         if fs is not None:
             try:
                 fs.close()
@@ -402,6 +426,25 @@ class TransferWorker(QObject):
             if self._spec is None or fs.alive():
                 raise  # the session is fine; the operation itself was refused
             return operation(self._revive())
+
+    def _make_folders(self, operation) -> None:
+        """Make the folders an upload needs, and be patient about it.
+
+        A folder that was not made because the session was cut fails every
+        file meant for it, so that is tried again with a pause. A refusal is
+        not: it is almost always "already exists", which is fine here, and a
+        real problem surfaces when the first file lands.
+        """
+        for pause in (*FOLDER_PAUSES, None):
+            try:
+                self._with_session(operation)
+                return
+            except TransferError:
+                if pause is None or self._cancelled or self._fs is None:
+                    return
+                if self._fs.alive():
+                    return
+            time.sleep(pause)
 
     def _ensure_session(self) -> RemoteFS | None:
         """The navigation session, probed and revived before a queue starts.
@@ -993,10 +1036,11 @@ class TransferWorker(QObject):
         jobs: list[TransferItem] = []
         skipped: list[str] = []
         made: set[str] = set()
+        landing = Landing()
         for target, sources in groups:
             try:
                 batch, directories, missed = expand_remote(
-                    fs, sources, target, rules=rules
+                    fs, sources, target, rules=rules, landing=landing
                 )
             except TransferError as exc:
                 # One unreadable folder must not take the rest of the pull
@@ -1030,18 +1074,10 @@ class TransferWorker(QObject):
             # A sync can aim single files at a directory that does not exist
             # yet (a commit that adds a new folder); the directory on show
             # obviously exists, so it is not paid for.
-            try:
-                fs.makedirs(remote_dir)
-            except TransferError:
-                pass  # a real problem surfaces when the first file lands
+            self._make_folders(lambda fs: fs.makedirs(remote_dir))
         # One call for every directory in the push, not one round trip each:
         # where the account has a shell they go up in a single `mkdir -p`.
-        try:
-            fs.makedirs_many(directories)
-        except TransferError:
-            # Almost always "already exists", which is fine here. A real
-            # permission problem surfaces when the first file lands.
-            pass
+        self._make_folders(lambda fs: fs.makedirs_many(directories))
         self._last_listing = remote_dir
         self._start_queue(pool, jobs, skipped, origin)
 
@@ -1075,14 +1111,8 @@ class TransferWorker(QObject):
             # does not exist yet, and a commit that adds a folder does exactly
             # that. The directory on show obviously exists, so it is not paid
             # for.
-            try:
-                fs.makedirs(remote_dir)
-            except TransferError:
-                pass  # a real problem surfaces when the first file lands
-        try:
-            fs.makedirs_many(directories)
-        except TransferError:
-            pass  # a real problem surfaces when the first file lands
+            self._make_folders(lambda fs: fs.makedirs(remote_dir))
+        self._make_folders(lambda fs: fs.makedirs_many(directories))
         self._start_queue(pool, jobs, skipped, origin)
 
     @pyqtSlot(object, str, bool)
@@ -1116,7 +1146,12 @@ class TransferWorker(QObject):
         arrived, so it is told when they have - by token, since other uploads
         may share the queue and the queue draining says nothing about which.
         """
-        self._upload_groups(payload, remote_dir, True, batch=token)
+        try:
+            self._upload_groups(payload, remote_dir, True, batch=token)
+        except Exception as exc:
+            # It is holding the server's lock for this answer.
+            self._report_batch(token, error=str(exc) or exc.__class__.__name__)
+            raise
 
     def _upload_groups(
         self, payload: object, remote_dir: str, quiet: bool, *, batch: str = ""
@@ -1155,10 +1190,7 @@ class TransferWorker(QObject):
                     continue
                 seen.add(path)
                 wanted.append(path)
-        try:
-            fs.makedirs_many(wanted)
-        except TransferError:
-            pass  # a real problem surfaces when the first file lands
+        self._make_folders(lambda fs: fs.makedirs_many(wanted))
         if not quiet and remote_dir:
             # The base of the push, not whichever sub-directory happened to
             # go up last: that used to leave the pane inside an arbitrary
@@ -1853,12 +1885,23 @@ def _skip_reason(skipped: list[str]) -> str:
     which three, and for the single-file case - the one that actually
     happens, someone sending .env - it is no help whatsoever.
     """
-    names = [os.path.basename(path.rstrip("\\/")) or path for path in skipped]
-    shown = ", ".join(names[:4])
-    if len(names) > 4:
-        shown += f", and {len(names) - 4} more"
-    subject = "it matches" if len(names) == 1 else "they match"
-    return f"Not sent: {shown} - {subject} the ignore rules."
+    left_out = [path for path in skipped if isinstance(path, LeftOut)]
+    ignored = [path for path in skipped if not isinstance(path, LeftOut)]
+    parts = []
+    if left_out:
+        # Not a rule of the user's own, so each comes with its reason.
+        shown = "; ".join(f"{path} ({path.reason})" for path in left_out[:4])
+        if len(left_out) > 4:
+            shown += f"; and {len(left_out) - 4} more"
+        parts.append(f"Not downloaded: {shown}.")
+    if ignored:
+        names = [os.path.basename(path.rstrip("\\/")) or path for path in ignored]
+        shown = ", ".join(names[:4])
+        if len(names) > 4:
+            shown += f", and {len(names) - 4} more"
+        subject = "it matches" if len(names) == 1 else "they match"
+        parts.append(f"Not sent: {shown} - {subject} the ignore rules.")
+    return " ".join(parts)
 
 
 def _split_groups(

@@ -22,6 +22,7 @@ commands on the server for the archive, search and disk-usage tools.
 from __future__ import annotations
 
 import os
+import socket
 import stat
 import time
 from dataclasses import dataclass
@@ -38,6 +39,7 @@ from mysql_runner.transfer.base import (
     RemoteStream,
     ShellChannel,
     TransferError,
+    WriteRefused,
 )
 from mysql_runner.transfer.sshagent import open_agent
 
@@ -66,7 +68,8 @@ TIMEOUT = 20
 #: caller a turn (it may want to stop, or update a UI).
 STREAM_POLL = 0.2
 
-#: Seconds allowed for the "can this account run commands at all" probe.
+#: Seconds allowed for the "can this account run commands at all" probe, and
+#: for the "is this session still there" one.
 PROBE_TIMEOUT = 6.0
 
 #: How long the SFTP channel may hear *nothing at all* before a read gives
@@ -86,6 +89,10 @@ IDLE_TIMEOUT = 120.0
 #: badly on anything with real latency - the single biggest reason uploads
 #: here used to lose to WinSCP on the same link.
 WINDOW_SIZE = 16 * 1024 * 1024
+
+#: Directories listed at once when a whole tree is walked. Each costs the
+#: server an open handle, and they are capped somewhere around a thousand.
+WALK_BATCH = 32
 
 #: Used whenever an operation arrives with no live session.
 NOT_CONNECTED = "Not connected."
@@ -231,6 +238,7 @@ class SFTPFileSystem(RemoteFS):
         self._proxy_sock = None    # a ProxyCommand's process, when there is one
         self._posix_rename = True  # Until a server says otherwise.
         self._caps = _CAPABILITIES  # Narrowed by the probe in connect().
+        self._dates_handles = True  # until the server turns one down
 
     # ----- lifecycle ------------------------------------------------------
     def connect(self) -> str:
@@ -261,7 +269,7 @@ class SFTPFileSystem(RemoteFS):
                 self._sftp = paramiko.SFTPClient.from_transport(
                     transport, window_size=WINDOW_SIZE
                 )
-            except (paramiko.SSHException, OSError):
+            except (paramiko.SSHException, OSError, EOFError):
                 if self._require_sftp:
                     raise
                 self._sftp = None
@@ -274,7 +282,7 @@ class SFTPFileSystem(RemoteFS):
         except TransferError:
             client.close()
             raise
-        except (paramiko.SSHException, OSError) as exc:
+        except (paramiko.SSHException, OSError, EOFError) as exc:
             client.close()
             raise TransferError(_describe(exc)) from exc
 
@@ -421,9 +429,17 @@ class SFTPFileSystem(RemoteFS):
             return False
         if sftp is None:
             return True
+        # Not the two minutes a transfer may wait: a link that went without a
+        # word (a changed network, a closed lid) is what this is asked about,
+        # and logging in again costs far less than waiting it out.
+        channel = sftp.get_channel()
+        usual = channel.gettimeout()
         try:
+            channel.settimeout(min(PROBE_TIMEOUT, usual or PROBE_TIMEOUT))
             sftp.normalize(".")
-        except Exception:
+            channel.settimeout(usual)
+        except Exception as exc:
+            self._failed(exc)
             return False
         return True
 
@@ -435,6 +451,20 @@ class SFTPFileSystem(RemoteFS):
         """Always: seeking a handle is part of the protocol, not an extension."""
         return True
 
+    def _failed(self, exc: Exception) -> TransferError:
+        """What to raise for ``exc`` - and the end of a session that went quiet.
+
+        A wait given up on may have stopped in the middle of a reply, and the
+        rest of it would be read as the start of the next one. Closed, the
+        session is seen to be dead at once and replaced.
+        """
+        if isinstance(exc, TimeoutError) and self._sftp is not None:
+            try:
+                self._sftp.close()
+            except Exception:
+                pass
+        return TransferError(_describe(exc))
+
     # ----- navigation -----------------------------------------------------
     def home(self) -> str:
         sftp = self._require()
@@ -444,55 +474,73 @@ class SFTPFileSystem(RemoteFS):
             raise TransferError(_describe(exc)) from exc
 
     def listdir(self, path: str) -> list[RemoteEntry]:
+        listing = self._list_many([path or "/"])[0]
+        if isinstance(listing, Exception):
+            raise TransferError(_describe(listing)) from listing
+        return listing
+
+    def _list_many(self, paths: list[str]) -> list:
+        """List directories together: their entries, or why one would not be."""
+        from mysql_runner.transfer import sftp_pipe
+
         sftp = self._require()
         try:
-            attrs = sftp.listdir_attr(path or "/")
-        except Exception as exc:
-            raise TransferError(_describe(exc)) from exc
-        entries: list[RemoteEntry] = []
-        for attr in attrs:
-            if attr.filename in (".", ".."):
-                continue
-            entries.append(self._entry_from_attr(path, attr))
-        return sorted(entries, key=lambda e: (not e.is_dir, e.name.lower()))
-
-    def _entry_from_attr(self, path: str, attr) -> RemoteEntry:
-        mode = attr.st_mode or 0
-        is_link = stat.S_ISLNK(mode)
-        is_dir = stat.S_ISDIR(mode)
-        target = ""
-        if is_link:
+            listings = sftp_pipe.list_dirs(sftp, paths)
             # Resolve symlinks so a link to a directory is navigable, and show
-            # where it points - a release symlink is the whole story of a deploy.
-            is_dir = self._link_is_dir(path, attr.filename)
-            target = self._link_target(path, attr.filename)
-        return RemoteEntry(
-            name=attr.filename,
-            is_dir=is_dir,
-            size=int(attr.st_size or 0),
-            modified=float(attr.st_mtime) if attr.st_mtime else None,
-            is_link=is_link,
-            mode=stat.S_IMODE(mode) if mode else None,
-            link_target=target,
-            # Numbers: SFTP carries no name table, so this is uid and gid.
-            # Whoever needs "www-data" rather than "33" asks the shell - see
-            # remote_exec.named_listing.
-            owner=str(attr.st_uid) if attr.st_uid is not None else "",
-            group=str(attr.st_gid) if attr.st_gid is not None else "",
-        )
+            # where it points - a release symlink is the whole story of a
+            # deploy. All of them in one go: a node_modules/.bin has hundreds.
+            links = [
+                self.join(path, attr.filename)
+                for path, attrs in zip(paths, listings)
+                if not isinstance(attrs, Exception)
+                for attr in attrs
+                if stat.S_ISLNK(attr.st_mode or 0)
+            ]
+            resolved = dict(zip(links, sftp_pipe.read_links(sftp, links)))
+        except Exception as exc:
+            raise self._failed(exc) from exc
+        return [
+            attrs
+            if isinstance(attrs, Exception)
+            else sorted(
+                (
+                    _entry_from_attr(
+                        attr, resolved.get(self.join(path, attr.filename))
+                    )
+                    for attr in attrs
+                ),
+                key=lambda e: (not e.is_dir, e.name.lower()),
+            )
+            for path, attrs in zip(paths, listings)
+        ]
 
-    def _link_is_dir(self, path: str, name: str) -> bool:
-        try:
-            target = self._require().stat(self.join(path, name))
-        except Exception:
-            return False
-        return stat.S_ISDIR(target.st_mode or 0)
+    def walk(self, path: str, *, follow_links: bool = False):
+        """The base class's walk, listing many directories per round trip.
 
-    def _link_target(self, path: str, name: str) -> str:
-        try:
-            return self._require().readlink(self.join(path, name)) or ""
-        except Exception:
-            return ""
+        Same contract: a directory the caller takes out of ``entries`` is not
+        entered, which holds because children are only queued once the caller
+        has come back for more.
+        """
+        stack = [path]
+        seen: set[str] = set()
+        while stack:
+            batch: list[str] = []
+            while stack and len(batch) < WALK_BATCH:
+                current = stack.pop()
+                if current not in seen:
+                    seen.add(current)
+                    batch.append(current)
+            for current, entries in zip(batch, self._list_many(batch)):
+                if isinstance(entries, Exception):
+                    raise TransferError(
+                        f"{current}: {_describe(entries)}"
+                    ) from entries
+                yield current, entries
+                stack.extend(
+                    self.join(current, entry.name)
+                    for entry in entries
+                    if entry.is_dir and (follow_links or not entry.is_link)
+                )
 
     def stat(self, path: str) -> RemoteStat:
         # lstat first, and follow only actual links: one round trip per file
@@ -502,10 +550,35 @@ class SFTPFileSystem(RemoteFS):
             attr = sftp.lstat(path)
         except Exception as exc:
             raise TransferError(_describe(exc)) from exc
+        return self._stat_from(path, attr)
+
+    def stat_ahead(self, path: str):
+        from mysql_runner.transfer import sftp_pipe
+
+        try:
+            answer = sftp_pipe.lstat_ahead(self._require(), path)
+        except Exception as exc:
+            raise TransferError(_describe(exc)) from exc
+
+        def collect() -> RemoteStat | None:
+            try:
+                return self._stat_from(path, answer())
+            except Exception as exc:
+                if isinstance(exc, OSError) and not isinstance(
+                    exc, (TimeoutError, ConnectionError)
+                ):
+                    return None  # the server's own answer: not there
+                # No answer is not that one: a file about to be replaced
+                # would go without a backup.
+                raise self._failed(exc) from exc
+
+        return collect
+
+    def _stat_from(self, path: str, attr) -> RemoteStat:
         is_link = stat.S_ISLNK(attr.st_mode or 0)
         if is_link:
             try:
-                attr = sftp.stat(path)
+                attr = self._require().stat(path)
             except Exception:
                 pass  # dangling link: report the link itself
         mode = attr.st_mode or 0
@@ -530,13 +603,21 @@ class SFTPFileSystem(RemoteFS):
 
     def read_range(self, remote: str, offset: int = 0, length: int = 0) -> bytes:
         """Seek and read: the end of a log costs what the start would."""
+        from mysql_runner.transfer import sftp_pipe
+
         sftp = self._require()
+        buffer = bytearray()
         try:
-            with sftp.open(remote, "rb") as handle:
-                handle.seek(max(0, int(offset)))
-                return handle.read(length) if length else handle.read()
+            sftp_pipe.fetch(
+                sftp,
+                remote,
+                lambda: _Tap(buffer.extend),
+                start=max(0, int(offset)),
+                length=max(0, int(length or 0)),
+            )
         except Exception as exc:
-            raise TransferError(_describe(exc)) from exc
+            raise self._failed(exc) from exc
+        return bytes(buffer)
 
     # ----- mutations ------------------------------------------------------
     def mkdir(self, path: str) -> None:
@@ -606,6 +687,9 @@ class SFTPFileSystem(RemoteFS):
             raise TransferError(_describe(exc)) from exc
 
     # ----- transfers ------------------------------------------------------
+    def dates_uploads(self) -> bool:
+        return self._dates_handles
+
     def download(
         self,
         remote: str,
@@ -615,53 +699,25 @@ class SFTPFileSystem(RemoteFS):
         resume_from: int = 0,
         keep_partial: bool = False,
     ) -> None:
+        from mysql_runner.transfer import sftp_pipe
+
         sftp = self._require()
+        start = max(0, resume_from)
         try:
-            if resume_from > 0:
-                self._resume_download(sftp, remote, local, progress, resume_from)
-            else:
-                sftp.get(remote, local, callback=_adapt(progress))
+            sftp_pipe.fetch(
+                sftp,
+                remote,
+                lambda: _open_at(local, start),
+                start=start,
+                progress=progress,
+            )
         except Exception as exc:
             if not keep_partial:
                 try:
                     os.unlink(local)
                 except OSError:
                     pass
-            raise TransferError(_describe(exc)) from exc
-
-    def _resume_download(self, sftp, remote, local, progress, resume_from) -> None:
-        """Fetch the tail of a file whose first bytes are already on disk.
-
-        Paramiko's ``get`` always starts at zero, so this is the read loop it
-        would have run, seeked forward on both ends. The prefetch still matters
-        - SFTP reads are chatty enough that without one a resumed copy crawls -
-        and it is asked for from the seek position onwards.
-        """
-        try:
-            size = int(sftp.stat(remote).st_size or 0)
-        except Exception:
-            size = 0
-        if size and resume_from >= size:
-            return  # already whole; nothing left to fetch
-        transferred = resume_from
-        with sftp.open(remote, "rb") as handle:
-            handle.seek(resume_from)
-            if size > resume_from:
-                handle.prefetch(size)
-            with open(local, "r+b") as sink:
-                # Truncate as well as seek: a partial file whose tail is
-                # garbage from a half-written chunk must not survive under
-                # the bytes about to be appended.
-                sink.seek(resume_from)
-                sink.truncate(resume_from)
-                while True:
-                    chunk = handle.read(CHUNK)
-                    if not chunk:
-                        break
-                    sink.write(chunk)
-                    transferred += len(chunk)
-                    if progress is not None:
-                        progress(transferred, size)
+            raise self._failed(exc) from exc
 
     def upload(
         self,
@@ -670,73 +726,64 @@ class SFTPFileSystem(RemoteFS):
         progress: ProgressCallback | None = None,
         *,
         resume_from: int = 0,
+        mtime: float | None = None,
     ) -> None:
-        """Send one file.
+        """Send one file. Returns once the server has confirmed all of it.
 
-        ``confirm=False`` deliberately: Paramiko's default follows every upload
-        with a stat to compare the size, which is a whole round trip per file
-        for something the write already reports. On a tree of small files that
-        stat was a seventh of the entire deploy - the bytes are not what such a
-        deploy spends its time on, the round trips are. A short write still
-        raises, because closing the handle reports the server's status; and
-        anyone who wants the file read back and compared has *Verify uploads*,
-        which is a real check rather than a size that matches by luck.
+        Not Paramiko's ``put``, which does not notice a write the server
+        turned down - see ``sftp_pipe``. Asking for its size check instead
+        would cost a round trip per file, a seventh of the entire deploy on a
+        tree of small ones; here the confirmation is in the replies that come
+        back anyway. Anyone who wants the file read back and compared has
+        *Verify uploads*.
         """
-        sftp = self._require()
-        try:
-            if resume_from > 0:
-                self._resume_upload(sftp, local, remote, progress, resume_from)
-            else:
-                sftp.put(local, remote, callback=_adapt(progress), confirm=False)
-        except Exception as exc:
-            raise TransferError(_describe(exc)) from exc
+        from mysql_runner.transfer import sftp_pipe
 
-    def _resume_upload(self, sftp, local, remote, progress, resume_from) -> None:
-        """Append the rest of a local file to what already reached the server."""
-        total = os.path.getsize(local)
-        if resume_from >= total:
-            return  # everything is already there
-        transferred = resume_from
-        with sftp.open(remote, "r+b") as handle:
-            # Pipelining is what makes a write loop keep up with put(): without
-            # it every 32 KB waits for its own acknowledgement.
-            handle.set_pipelined(True)
-            handle.seek(resume_from)
-            handle.truncate(resume_from)
+        sftp = self._require()
+        start = stored = max(0, resume_from)
+
+        def confirmed(offset: int) -> None:
+            nonlocal stored
+            stored = offset
+
+        try:
+            total = os.path.getsize(local)
+            if start and start >= total:
+                if mtime is None:
+                    return  # everything is already there
+                start = total  # except the date, which goes last
             with open(local, "rb") as source:
-                source.seek(resume_from)
-                while True:
-                    chunk = source.read(CHUNK)
-                    if not chunk:
-                        break
-                    handle.write(chunk)
-                    transferred += len(chunk)
-                    if progress is not None:
-                        progress(transferred, total)
+                source.seek(start)
+                dated = sftp_pipe.send(
+                    sftp,
+                    source,
+                    remote,
+                    total=total,
+                    start=start,
+                    mtime=mtime,
+                    progress=progress,
+                    confirmed=confirmed,
+                )
+            if not dated:
+                self._dates_handles = False  # by name, then: see set_mtime
+        except sftp_pipe.Refused as exc:
+            error: TransferError = WriteRefused(_refusal(exc))
+            error.stored = stored
+            raise error from exc
+        except Exception as exc:
+            error = self._failed(exc)
+            error.stored = stored
+            raise error from exc
 
     def stream_download(self, remote: str, sink, progress=None) -> int:
         """Read a remote file straight through, without keeping a copy."""
+        from mysql_runner.transfer import sftp_pipe
+
         sftp = self._require()
-        total = 0
         try:
-            size = int(sftp.stat(remote).st_size or 0)
-        except Exception:
-            size = 0
-        try:
-            with sftp.open(remote, "rb") as handle:
-                if size:
-                    handle.prefetch(size)  # Pipeline the reads; SFTP is chatty.
-                while True:
-                    chunk = handle.read(CHUNK)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    sink(chunk)
-                    if progress is not None:
-                        progress(total, size)
+            return sftp_pipe.fetch(sftp, remote, lambda: _Tap(sink), progress=progress)
         except Exception as exc:
-            raise TransferError(_describe(exc)) from exc
-        return total
+            raise self._failed(exc) from exc
 
     # ----- running commands ----------------------------------------------
     def exec_command(self, command: str, *, timeout: float = 60.0) -> ExecResult:
@@ -795,14 +842,12 @@ def open_ssh_client(
     get offered, including the Windows one Paramiko cannot reach by itself.
     """
     client = paramiko.SSHClient()
-    hosts_file = hostkeys.known_hosts_path()
-    if hosts_file.exists():
-        try:
-            client.load_host_keys(str(hosts_file))
-        except (OSError, paramiko.SSHException):
-            # A corrupt known_hosts must not lock somebody out of their own
-            # servers; whatever is unreadable is written again below.
-            pass
+    try:
+        hostkeys.load_into(client.get_host_keys())
+    except (OSError, UnicodeDecodeError, paramiko.SSHException):
+        # A corrupt known_hosts must not lock somebody out of their own
+        # servers; it is written afresh with the next key to go into it.
+        pass
     client.set_missing_host_key_policy(hostkeys.policy(host_key_mode))
 
     agent = open_agent() if use_agent else None
@@ -826,6 +871,7 @@ def open_ssh_client(
         "timeout": TIMEOUT,
         "allow_agent": bool(use_agent),
         "look_for_keys": bool(use_default_keys),
+        "transport_factory": _prompt_transport,
     }
     if sock is not None:
         kwargs["sock"] = sock
@@ -841,7 +887,13 @@ def open_ssh_client(
         kwargs["password"] = password
 
     try:
-        client.connect(**kwargs)  # type: ignore[arg-type]
+        try:
+            client.connect(**kwargs)  # type: ignore[arg-type]
+        except BaseException:
+            # The session it had begun stays open otherwise, and logged in at
+            # the server's end, for as long as Sitekeeper runs.
+            client.close()
+            raise
     except paramiko.BadHostKeyException as exc:
         _discard_agent(agent)
         raise TransferError(
@@ -865,15 +917,9 @@ def open_ssh_client(
                 _auth_failure(username, key_path, password, agent, use_default_keys)
             ) from exc
         raise TransferError(_describe(exc)) from exc
-    except OSError as exc:
+    except (OSError, EOFError) as exc:  # EOFError: hung up on mid-handshake
         _discard_agent(agent)
         raise TransferError(_describe(exc)) from exc
-
-    try:
-        client.save_host_keys(str(hosts_file))
-    except (OSError, paramiko.SSHException):
-        # Persisting the key is a convenience; carry on without it.
-        pass
     return client
 
 
@@ -919,15 +965,80 @@ def _auth_failure(
     )
 
 
-def _adapt(progress: ProgressCallback | None):
-    """Paramiko's callback signature already matches ProgressCallback."""
-    if progress is None:
-        return None
+def _prompt_transport(sock, **kwargs):
+    """A Transport that sends small packets at once.
 
-    def relay(transferred: int, total: int) -> None:
-        progress(int(transferred), int(total))
+    The socket's default is to hold a small packet back until the one before
+    it is acknowledged. SFTP is made of small packets that somebody is waiting
+    on, so on every file that was a whole round trip of nothing, and several
+    more in every login. A jump host or a proxy command is not a socket, and
+    has no such setting.
+    """
+    transport = import_paramiko().Transport(sock, **kwargs)
+    if isinstance(transport.sock, socket.socket):
+        try:
+            transport.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass  # slower, not broken
+    return transport
 
-    return relay
+
+def _entry_from_attr(attr, link: tuple | None) -> RemoteEntry:
+    """One listed item; ``link`` is what sftp_pipe.read_links said of it."""
+    mode = attr.st_mode or 0
+    is_dir = stat.S_ISDIR(mode)
+    pointed, target = link or (None, "")
+    if link is not None:
+        is_dir = pointed is not None and stat.S_ISDIR(pointed.st_mode or 0)
+    return RemoteEntry(
+        name=attr.filename,
+        is_dir=is_dir,
+        size=int(attr.st_size or 0),
+        modified=float(attr.st_mtime) if attr.st_mtime else None,
+        is_link=link is not None,
+        mode=stat.S_IMODE(mode) if mode else None,
+        link_target=target,
+        # Numbers: SFTP carries no name table, so this is uid and gid.
+        # Whoever needs "www-data" rather than "33" asks the shell - see
+        # remote_exec.named_listing.
+        owner=str(attr.st_uid) if attr.st_uid is not None else "",
+        group=str(attr.st_gid) if attr.st_gid is not None else "",
+    )
+
+
+class _Tap:
+    """A callable dressed as the file ``sftp_pipe.fetch`` writes to."""
+
+    def __init__(self, write) -> None:
+        self.write = write
+
+    def __enter__(self) -> "_Tap":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        pass
+
+
+def _open_at(local: str, start: int):
+    """Open a local file to write from ``start`` on, or afresh for 0.
+
+    Truncated as well as seeked: a partial file whose tail is garbage from a
+    half-written chunk must not survive under the bytes about to be appended.
+    """
+    if not start:
+        return open(local, "wb")
+    handle = open(local, "r+b")
+    handle.seek(start)
+    handle.truncate(start)
+    return handle
+
+
+def _refusal(exc) -> str:
+    """Say what a refused write means. SFTP itself mostly says "Failure"."""
+    text = _describe(exc.cause)
+    if text.lower() == "failure":
+        text = "its disk may be full, or the account over its quota"
+    return f"The server stopped storing the file after {exc.offset:,} bytes: {text}"
 
 
 def _describe(exc: Exception) -> str:

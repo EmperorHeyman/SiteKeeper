@@ -343,8 +343,8 @@ def write_small(fs: RemoteFS, path: str, text: str) -> None:
         handle.write(text)
         handle.close()
         scratch = f"{path}.tmp-{uuid.uuid4().hex[:8]}"
-        fs.upload(handle.name, scratch)
         try:
+            fs.upload(handle.name, scratch)
             fs.replace(scratch, path)
         except TransferError:
             try:

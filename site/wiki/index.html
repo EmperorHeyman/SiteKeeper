@@ -660,7 +660,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
     </svg>
     <span>Sitekeeper</span>
   </a>
-  <span class="version">v1.17.1</span>
+  <span class="version">v1.18.0</span>
   <span class="bar-spacer"></span>
   <div class="filter">
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -743,7 +743,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
 
 <section id="top">
 <div data-l="en">
-  <p class="eyebrow">Handbook · version 1.17.1</p>
+  <p class="eyebrow">Handbook · version 1.18.0</p>
   <h1>Sitekeeper</h1>
   <p class="lede">
     Save a server once - encrypted locally - then double-click it. What opens
@@ -757,7 +757,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
     <span class="pill">Windows</span>
     <span class="pill">Python 3.10+</span>
     <span class="pill">MIT licensed</span>
-    <span class="pill new">1.17.1 · Macs update themselves</span>
+    <span class="pill new">1.18.0 · Faster transfers that hold up</span>
   </div>
 
   <div class="kinds">
@@ -821,7 +821,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
   </p>
 </div>
 <div data-l="cs" lang="cs">
-  <p class="eyebrow">Příručka · verze 1.17.1</p>
+  <p class="eyebrow">Příručka · verze 1.18.0</p>
   <h1>Sitekeeper</h1>
   <p class="lede">
     Server uložíte jednou - zašifrovaně, přímo ve svém počítači - a pak na něj
@@ -835,7 +835,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
     <span class="pill">Windows</span>
     <span class="pill">Python 3.10+</span>
     <span class="pill">licence MIT</span>
-    <span class="pill new">1.17.1 · Mac se aktualizuje sám</span>
+    <span class="pill new">1.18.0 · Rychlejší přenosy, které něco vydrží</span>
   </div>
 
   <div class="kinds">
@@ -1861,10 +1861,10 @@ python main.py</code></pre>
     </p>
   </div>
   <p>
-    Uploaded files are given your local modified date, which can be switched off
-    in the same place: it costs a round trip per file, and syncs compare content
-    rather than timestamps now, so it only affects how the dates read on the
-    server.
+    Files keep their modified date, uploading and downloading, which can be
+    switched off in the same place. Over FTP it costs a round trip per uploaded
+    file. Syncs compare content rather than timestamps now, so it only affects
+    how the dates read.
   </p>
 </div>
 <div data-l="cs" lang="cs">
@@ -1882,10 +1882,10 @@ python main.py</code></pre>
     </p>
   </div>
   <p>
-    Nahraným souborům se nastaví datum změny z vašeho počítače. I to lze
-    vypnout na stejném místě: stojí to jednu cestu tam a zpět na každý soubor,
-    a protože synchronizace dnes porovnává obsah, a ne časová razítka,
-    ovlivňuje to jen, jaké datum změny soubory na serveru ukazují.
+    Soubory si při nahrávání i stahování nechají své datum změny. I to lze
+    vypnout na stejném místě. Přes FTP to stojí jednu cestu tam a zpět na každý
+    nahraný soubor. Synchronizace dnes porovnává obsah, a ne časová razítka,
+    takže to ovlivňuje jen, jaké datum změny soubory ukazují.
   </p>
 </div>
 </section>
@@ -2633,6 +2633,7 @@ python main.py</code></pre>
         <tr><td><code>%APPDATA%\Sitekeeper\known_hosts</code></td><td>SSH host keys you have accepted</td></tr>
         <tr><td><code>%APPDATA%\Sitekeeper\mcp_policy.json</code></td><td>What Claude may do - kept out of settings deliberately, because a permission grant should not be reset by anything that resets the interface</td></tr>
         <tr><td><code>%APPDATA%\Sitekeeper\keys\</code></td><td>Private keys handed over by a hosting provider, written only after you accept</td></tr>
+        <tr><td><code>%APPDATA%\Sitekeeper\errors.log</code></td><td>Unexpected errors Sitekeeper survived, and <code>crash.log</code> beside it for the ones it did not. Worth attaching when you report a problem</td></tr>
       </tbody>
     </table>
   </div>
@@ -2651,6 +2652,7 @@ python main.py</code></pre>
         <tr><td><code>%APPDATA%\Sitekeeper\known_hosts</code></td><td>Klíče hostitelů SSH, které jste přijali</td></tr>
         <tr><td><code>%APPDATA%\Sitekeeper\mcp_policy.json</code></td><td>Co smí Claude dělat - záměrně odděleno od nastavení, protože udělené oprávnění nemá zrušit nic, co resetuje rozhraní</td></tr>
         <tr><td><code>%APPDATA%\Sitekeeper\keys\</code></td><td>Soukromé klíče předané poskytovatelem hostingu, zapsané až poté, co je přijmete</td></tr>
+        <tr><td><code>%APPDATA%\Sitekeeper\errors.log</code></td><td>Nečekané chyby, které Sitekeeper přežil, a vedle v <code>crash.log</code> ty, které nepřežil. Hodí se přiložit, když hlásíte problém</td></tr>
       </tbody>
     </table>
   </div>
@@ -2870,7 +2872,7 @@ Authorization: Bearer &lt;ticket&gt;
 Accept: application/json
 Cache-Control: no-store
 Connection: close
-User-Agent: Sitekeeper/1.17.1 (Windows)</code></pre>
+User-Agent: Sitekeeper/1.18.0 (Windows)</code></pre>
 
   <p>Enforced by the app, none of it negotiable:</p>
   <ul>
@@ -2954,7 +2956,7 @@ Authorization: Bearer &lt;ticket&gt;
 Accept: application/json
 Cache-Control: no-store
 Connection: close
-User-Agent: Sitekeeper/1.17.1 (Windows)</code></pre>
+User-Agent: Sitekeeper/1.18.0 (Windows)</code></pre>
 
   <p>Vynucuje to aplikace a nic z toho není k vyjednávání:</p>
   <ul>
@@ -3798,10 +3800,10 @@ example.cz - pma      = https://pma.cloudcore.cz/</code></pre>
 </section>
 
 <footer>
-  <span>Sitekeeper 1.17.1 -<span data-l="en">MIT licensed</span><span data-l="cs">licence MIT</span></span>
+  <span>Sitekeeper 1.18.0 -<span data-l="en">MIT licensed</span><span data-l="cs">licence MIT</span></span>
   <a href="https://rapl-group.eu/">RAPL Group, s.r.o.</a>
-  <span data-l="en">Handbook last revised 28 October 2026</span>
-  <span data-l="cs">Poslední revize příručky 28. října 2026</span>
+  <span data-l="en">Handbook last revised 22 December 2026</span>
+  <span data-l="cs">Poslední revize příručky 22. prosince 2026</span>
   <a href="../"><span data-l="en">Sitekeeper home</span><span data-l="cs">Domů na web Sitekeeperu</span></a>
   <a href="../history/"><span data-l="en">Update history</span><span data-l="cs">Historie verzí</span></a>
 </footer>

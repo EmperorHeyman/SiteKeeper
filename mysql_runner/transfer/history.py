@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 
 from mysql_runner.paths import app_data_dir
+from mysql_runner.transfer import localnames
 from mysql_runner.transfer.base import RemoteFS, TransferError
 
 #: Retention defaults; all three are enforced on every prune.
@@ -221,7 +222,13 @@ class HistoryStore:
         stamp = time.strftime("%Y%m%d-%H%M%S")
         folder = os.path.join(self._root, f"{stamp}-{uuid.uuid4().hex[:8]}")
         os.makedirs(folder, exist_ok=True)
-        return os.path.join(folder, name or "file")
+        # The name may be a server's, and must not lead out of the folder - or
+        # into "nul", which would take the copy and keep nothing.
+        return os.path.join(folder, "file" if localnames.problem(name) else name)
+
+    def drop_copy(self, backup: str) -> None:
+        """Remove a copy just made, which turned out not to be worth keeping."""
+        shutil.rmtree(os.path.dirname(backup), ignore_errors=True)
 
     def keep_local_copy(self, path: str) -> tuple[str, int, str]:
         """Copy a local file into the cache. Returns (backup, size, note)."""
@@ -291,8 +298,8 @@ class HistoryStore:
         from mysql_runner.transfer.base import temp_name
 
         scratch = temp_name(entry.target, uuid.uuid4().hex[:8])
-        fs.upload(entry.backup, scratch)
         try:
+            fs.upload(entry.backup, scratch)
             fs.replace(scratch, entry.target)
         except TransferError:
             try:

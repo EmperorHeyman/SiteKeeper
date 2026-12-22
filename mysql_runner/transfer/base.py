@@ -37,12 +37,26 @@ SHELL_ARG_BATCH = 64
 class TransferError(Exception):
     """Raised for any backend failure worth showing the user."""
 
+    #: After a failed upload: how much of the file the server is known to have
+    #: from the start without a gap, where the protocol can tell. None means
+    #: the size of what is there is the answer.
+    stored: int | None = None
+
 
 class Unsupported(TransferError):
     """Raised when a backend cannot do what was asked of it.
 
     Distinct from TransferError so callers can tell "this protocol does not
     have that" from "the server refused".
+    """
+
+
+class WriteRefused(TransferError):
+    """Raised when the server would not store part of an upload.
+
+    Distinct because of what it says about the bytes already there: with a
+    write in the middle refused and the ones after it taken, the file on the
+    server has a hole in it, so its size is no guide to where to carry on.
     """
 
 
@@ -208,11 +222,16 @@ class RemoteFS(ABC):
         progress: ProgressCallback | None = None,
         *,
         resume_from: int = 0,
+        mtime: float | None = None,
     ) -> None:
         """Copy a local file to a remote path.
 
         ``resume_from`` appends to what is already on the server rather than
         starting again - see :meth:`download`.
+
+        ``mtime`` dates the copy as part of sending it, on backends where
+        :meth:`dates_uploads` says that is possible; the others ignore it and
+        leave it to :meth:`set_mtime`.
         """
 
     # ----- capabilities ---------------------------------------------------
@@ -231,6 +250,10 @@ class RemoteFS(ABC):
         starts from zero, which is a question the transfer pool asks and the
         user never sees.
         """
+        return False
+
+    def dates_uploads(self) -> bool:
+        """Whether ``upload(mtime=...)`` works, sparing a set_mtime after it."""
         return False
 
     def _require_capability(self, capability: Capability) -> None:
@@ -271,6 +294,20 @@ class RemoteFS(ABC):
                     is_link=entry.is_link,
                 )
         raise TransferError(f"{path} does not exist.")
+
+    def stat_ahead(self, path: str) -> Callable[[], RemoteStat | None]:
+        """Ask about ``path`` now and collect the answer later.
+
+        For a caller with something else to send meanwhile, or many paths to
+        ask about: where the protocol can have several questions in flight,
+        the wait for this one overlaps the rest. The call returned gives None
+        for a path that is not there (or cannot be read).
+        """
+        try:
+            found = self.stat(path)
+        except TransferError:
+            found = None
+        return lambda: found
 
     def exists(self, path: str) -> bool:
         try:
@@ -444,6 +481,7 @@ class RemoteFS(ABC):
         if self.supports(Capability.EXEC) and self._shell_makedirs(wanted):
             return
         made: set[str] = set()
+        failure: TransferError | None = None
         for path in wanted:
             parts = [p for p in posixpath.normpath(path).split("/") if p]
             current = "/" if path.startswith("/") else ""
@@ -454,8 +492,10 @@ class RemoteFS(ABC):
                 made.add(current)
                 try:
                     self.mkdir(current)
-                except TransferError:
-                    pass  # Already there, or the next call reports the truth.
+                except TransferError as exc:
+                    failure = exc  # already there, as a rule
+        if failure is not None and not self.alive():
+            raise failure  # nothing was refused: there was nobody to ask
 
     def _shell_makedirs(self, paths: list[str]) -> bool:
         """``mkdir -p`` the given paths. False when the shell would not do it."""

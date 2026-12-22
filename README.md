@@ -130,9 +130,9 @@ launch - see [Upgrading from MySQL Runner](#upgrading-from-mysql-runner).</sub>
     drag rows into the order you want, or push one to the front.
   - **Safe deploys** - uploads land on a scratch name and are renamed into place (atomically,
     where the server supports `posix-rename`), so a live request never sees a half-written
-    file. Uploaded files are given your local modified date, which can be switched off in
-    *Settings ▸ Transfers* - it costs a round trip per file, and syncs compare content
-    rather than timestamps now, so it is only about how the dates read on the server.
+    file. Files keep their modified date in both directions, which can be switched off in
+    *Settings ▸ Transfers* - over FTP it costs a round trip per uploaded file, and syncs
+    compare content rather than timestamps now, so it is only about how the dates read.
   - **Undo an overwrite** - whatever a transfer is about to replace is copied into a local
     cache first, and "Undo replace" (`Ctrl+Z`) puts it back. The History window lists
     everything that was overwritten, with a Restore button per entry. Keeping the previous
@@ -472,7 +472,7 @@ installer once ended up wrapping a 1.1.0 exe.
 ```powershell
 .\build_release.ps1                  # -> dist_onefile_upx\Sitekeeper.exe + release\*.zip
 powershell -ExecutionPolicy Bypass -File installer\build.ps1
-                                     # -> installer\Sitekeeper-1.17.1-Setup.exe
+                                     # -> installer\Sitekeeper-1.18.0-Setup.exe
 ```
 
 It builds from the virtual environment at `%USERPROFILE%\.venvs\mysqlrunner`, which needs
