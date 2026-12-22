@@ -543,10 +543,12 @@ imported by:
  &#8226;   <a href="#mysql_runner.transfer.history">mysql_runner.transfer.history</a>
  &#8226;   <a href="#mysql_runner.transfer.hostkeys">mysql_runner.transfer.hostkeys</a>
  &#8226;   <a href="#mysql_runner.transfer.ignore">mysql_runner.transfer.ignore</a>
+ &#8226;   <a href="#mysql_runner.transfer.localnames">mysql_runner.transfer.localnames</a>
  &#8226;   <a href="#mysql_runner.transfer.longlist">mysql_runner.transfer.longlist</a>
  &#8226;   <a href="#mysql_runner.transfer.remote_exec">mysql_runner.transfer.remote_exec</a>
  &#8226;   <a href="#mysql_runner.transfer.removal">mysql_runner.transfer.removal</a>
  &#8226;   <a href="#mysql_runner.transfer.sftp_client">mysql_runner.transfer.sftp_client</a>
+ &#8226;   <a href="#mysql_runner.transfer.sftp_pipe">mysql_runner.transfer.sftp_pipe</a>
  &#8226;   <a href="#mysql_runner.transfer.shellaccess">mysql_runner.transfer.shellaccess</a>
  &#8226;   <a href="#mysql_runner.transfer.sshagent">mysql_runner.transfer.sshagent</a>
  &#8226;   <a href="#packaging._elffile">packaging._elffile</a>
@@ -3362,6 +3364,7 @@ imported by:
  &#8226;   <a href="#multiprocessing.heap">multiprocessing.heap</a>
  &#8226;   <a href="#multiprocessing.pool">multiprocessing.pool</a>
  &#8226;   <a href="#multiprocessing.queues">multiprocessing.queues</a>
+ &#8226;   <a href="#mysql_runner.transfer.sftp_pipe">mysql_runner.transfer.sftp_pipe</a>
  &#8226;   <a href="#packaging._manylinux">packaging._manylinux</a>
  &#8226;   <a href="#paramiko.auth_strategy">paramiko.auth_strategy</a>
  &#8226;   <a href="#paramiko.sftp_file">paramiko.sftp_file</a>
@@ -4922,6 +4925,7 @@ imported by:
  &#8226;   <a href="#keyring.backends.macOS.api">keyring.backends.macOS.api</a>
  &#8226;   <a href="#multiprocessing.sharedctypes">multiprocessing.sharedctypes</a>
  &#8226;   <a href="#mysql_runner.crypto.dpapi">mysql_runner.crypto.dpapi</a>
+ &#8226;   <a href="#mysql_runner.transfer.localnames">mysql_runner.transfer.localnames</a>
  &#8226;   <a href="#packaging._manylinux">packaging._manylinux</a>
  &#8226;   <a href="#platform">platform</a>
  &#8226;   <a href="#setuptools._vendor.packaging._manylinux">setuptools._vendor.packaging._manylinux</a>
@@ -13333,7 +13337,9 @@ imports:
  &#8226;   <a href="#mysql_runner.transfer.backends">mysql_runner.transfer.backends</a>
  &#8226;   <a href="#mysql_runner.transfer.bridge">mysql_runner.transfer.bridge</a>
  &#8226;   <a href="#mysql_runner.transfer.hostkeys">mysql_runner.transfer.hostkeys</a>
+ &#8226;   <a href="#mysql_runner.transfer.localnames">mysql_runner.transfer.localnames</a>
  &#8226;   <a href="#mysql_runner.transfer.longlist">mysql_runner.transfer.longlist</a>
+ &#8226;   <a href="#mysql_runner.transfer.sftp_pipe">mysql_runner.transfer.sftp_pipe</a>
  &#8226;   <a href="#mysql_runner.transfer.shellaccess">mysql_runner.transfer.shellaccess</a>
 
   </div>
@@ -13349,10 +13355,12 @@ imported by:
  &#8226;   <a href="#mysql_runner.transfer.history">mysql_runner.transfer.history</a>
  &#8226;   <a href="#mysql_runner.transfer.hostkeys">mysql_runner.transfer.hostkeys</a>
  &#8226;   <a href="#mysql_runner.transfer.ignore">mysql_runner.transfer.ignore</a>
+ &#8226;   <a href="#mysql_runner.transfer.localnames">mysql_runner.transfer.localnames</a>
  &#8226;   <a href="#mysql_runner.transfer.longlist">mysql_runner.transfer.longlist</a>
  &#8226;   <a href="#mysql_runner.transfer.remote_exec">mysql_runner.transfer.remote_exec</a>
  &#8226;   <a href="#mysql_runner.transfer.removal">mysql_runner.transfer.removal</a>
  &#8226;   <a href="#mysql_runner.transfer.sftp_client">mysql_runner.transfer.sftp_client</a>
+ &#8226;   <a href="#mysql_runner.transfer.sftp_pipe">mysql_runner.transfer.sftp_pipe</a>
  &#8226;   <a href="#mysql_runner.transfer.shellaccess">mysql_runner.transfer.shellaccess</a>
  &#8226;   <a href="#mysql_runner.transfer.sshagent">mysql_runner.transfer.sshagent</a>
 
@@ -13502,6 +13510,7 @@ imports:
  &#8226;   <a href="#mysql_runner.paths">mysql_runner.paths</a>
  &#8226;   <a href="#mysql_runner.transfer">mysql_runner.transfer</a>
  &#8226;   <a href="#mysql_runner.transfer.base">mysql_runner.transfer.base</a>
+ &#8226;   <a href="#mysql_runner.transfer.localnames">mysql_runner.transfer.localnames</a>
  &#8226;   <a href="#os">os</a>
  &#8226;   <a href="#shutil">shutil</a>
  &#8226;   <a href="#threading">threading</a>
@@ -13528,7 +13537,10 @@ imports:
  &#8226;   <a href="#mysql_runner.paths">mysql_runner.paths</a>
  &#8226;   <a href="#mysql_runner.transfer">mysql_runner.transfer</a>
  &#8226;   <a href="#mysql_runner.transfer.base">mysql_runner.transfer.base</a>
+ &#8226;   <a href="#os">os</a>
  &#8226;   <a href="#paramiko">paramiko</a>
+ &#8226;   <a href="#threading">threading</a>
+ &#8226;   <a href="#time">time</a>
 
   </div>
   <div class="import">
@@ -13559,6 +13571,28 @@ imports:
 imported by:
     <a href="#mysql_runner.mcp.tools">mysql_runner.mcp.tools</a>
  &#8226;   <a href="#mysql_runner.transfer.hashing">mysql_runner.transfer.hashing</a>
+
+  </div>
+
+</div>
+
+<div class="node">
+  <a name="mysql_runner.transfer.localnames"></a>
+  <a target="code" href="///N:/python/mysql%20runner/mysql_runner/transfer/localnames.py" type="text/plain"><tt>mysql_runner.transfer.localnames</tt></a>
+<span class="moduletype">SourceModule</span>  <div class="import">
+imports:
+    <a href="#__future__">__future__</a>
+ &#8226;   <a href="#ctypes">ctypes</a>
+ &#8226;   <a href="#mysql_runner.transfer">mysql_runner.transfer</a>
+ &#8226;   <a href="#os">os</a>
+ &#8226;   <a href="#sys">sys</a>
+ &#8226;   <a href="#unicodedata">unicodedata</a>
+
+  </div>
+  <div class="import">
+imported by:
+    <a href="#mysql_runner.transfer">mysql_runner.transfer</a>
+ &#8226;   <a href="#mysql_runner.transfer.history">mysql_runner.transfer.history</a>
 
   </div>
 
@@ -13645,9 +13679,11 @@ imports:
  &#8226;   <a href="#mysql_runner.transfer">mysql_runner.transfer</a>
  &#8226;   <a href="#mysql_runner.transfer.base">mysql_runner.transfer.base</a>
  &#8226;   <a href="#mysql_runner.transfer.hostkeys">mysql_runner.transfer.hostkeys</a>
+ &#8226;   <a href="#mysql_runner.transfer.sftp_pipe">mysql_runner.transfer.sftp_pipe</a>
  &#8226;   <a href="#mysql_runner.transfer.sshagent">mysql_runner.transfer.sshagent</a>
  &#8226;   <a href="#os">os</a>
  &#8226;   <a href="#paramiko">paramiko</a>
+ &#8226;   <a href="#socket">socket</a>
  &#8226;   <a href="#stat">stat</a>
  &#8226;   <a href="#time">time</a>
 
@@ -13655,6 +13691,28 @@ imports:
   <div class="import">
 imported by:
     <a href="#mysql_runner.transfer.backends">mysql_runner.transfer.backends</a>
+
+  </div>
+
+</div>
+
+<div class="node">
+  <a name="mysql_runner.transfer.sftp_pipe"></a>
+  <a target="code" href="///N:/python/mysql%20runner/mysql_runner/transfer/sftp_pipe.py" type="text/plain"><tt>mysql_runner.transfer.sftp_pipe</tt></a>
+<span class="moduletype">SourceModule</span>  <div class="import">
+imports:
+    <a href="#__future__">__future__</a>
+ &#8226;   <a href="#collections">collections</a>
+ &#8226;   <a href="#mysql_runner.transfer">mysql_runner.transfer</a>
+ &#8226;   <a href="#paramiko.sftp">paramiko.sftp</a>
+ &#8226;   <a href="#paramiko.sftp_attr">paramiko.sftp_attr</a>
+ &#8226;   <a href="#typing">typing</a>
+
+  </div>
+  <div class="import">
+imported by:
+    <a href="#mysql_runner.transfer">mysql_runner.transfer</a>
+ &#8226;   <a href="#mysql_runner.transfer.sftp_client">mysql_runner.transfer.sftp_client</a>
 
   </div>
 
@@ -14500,7 +14558,9 @@ imported by:
  &#8226;   <a href="#mysql_runner.transfer.ftp_client">mysql_runner.transfer.ftp_client</a>
  &#8226;   <a href="#mysql_runner.transfer.hashing">mysql_runner.transfer.hashing</a>
  &#8226;   <a href="#mysql_runner.transfer.history">mysql_runner.transfer.history</a>
+ &#8226;   <a href="#mysql_runner.transfer.hostkeys">mysql_runner.transfer.hostkeys</a>
  &#8226;   <a href="#mysql_runner.transfer.ignore">mysql_runner.transfer.ignore</a>
+ &#8226;   <a href="#mysql_runner.transfer.localnames">mysql_runner.transfer.localnames</a>
  &#8226;   <a href="#mysql_runner.transfer.sftp_client">mysql_runner.transfer.sftp_client</a>
  &#8226;   <a href="#nacl.utils">nacl.utils</a>
  &#8226;   <a href="#netrc">netrc</a>
@@ -15845,7 +15905,8 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#paramiko">paramiko</a>
+    <a href="#mysql_runner.transfer.sftp_pipe">mysql_runner.transfer.sftp_pipe</a>
+ &#8226;   <a href="#paramiko">paramiko</a>
  &#8226;   <a href="#paramiko.sftp_client">paramiko.sftp_client</a>
  &#8226;   <a href="#paramiko.sftp_file">paramiko.sftp_file</a>
  &#8226;   <a href="#paramiko.sftp_handle">paramiko.sftp_handle</a>
@@ -15869,7 +15930,8 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#paramiko">paramiko</a>
+    <a href="#mysql_runner.transfer.sftp_pipe">mysql_runner.transfer.sftp_pipe</a>
+ &#8226;   <a href="#paramiko">paramiko</a>
  &#8226;   <a href="#paramiko.sftp_client">paramiko.sftp_client</a>
  &#8226;   <a href="#paramiko.sftp_file">paramiko.sftp_file</a>
  &#8226;   <a href="#paramiko.sftp_server">paramiko.sftp_server</a>
@@ -21370,6 +21432,7 @@ imported by:
  &#8226;   <a href="#multiprocessing.resource_sharer">multiprocessing.resource_sharer</a>
  &#8226;   <a href="#mysql_runner.mcp.webbridge">mysql_runner.mcp.webbridge</a>
  &#8226;   <a href="#mysql_runner.transfer.bridge">mysql_runner.transfer.bridge</a>
+ &#8226;   <a href="#mysql_runner.transfer.sftp_client">mysql_runner.transfer.sftp_client</a>
  &#8226;   <a href="#paramiko.agent">paramiko.agent</a>
  &#8226;   <a href="#paramiko.channel">paramiko.channel</a>
  &#8226;   <a href="#paramiko.client">paramiko.client</a>
@@ -21804,6 +21867,7 @@ imported by:
  &#8226;   <a href="#mysql_runner.mcp.__main__">mysql_runner.mcp.__main__</a>
  &#8226;   <a href="#mysql_runner.mcp.server">mysql_runner.mcp.server</a>
  &#8226;   <a href="#mysql_runner.paths">mysql_runner.paths</a>
+ &#8226;   <a href="#mysql_runner.transfer.localnames">mysql_runner.transfer.localnames</a>
  &#8226;   <a href="#mysql_runner.transfer.sshagent">mysql_runner.transfer.sshagent</a>
  &#8226;   <a href="#nacl.bindings.crypto_pwhash">nacl.bindings.crypto_pwhash</a>
  &#8226;   <a href="#ntpath">ntpath</a>
@@ -22137,6 +22201,7 @@ imported by:
  &#8226;   <a href="#multiprocessing.synchronize">multiprocessing.synchronize</a>
  &#8226;   <a href="#multiprocessing.util">multiprocessing.util</a>
  &#8226;   <a href="#mysql_runner.transfer.history">mysql_runner.transfer.history</a>
+ &#8226;   <a href="#mysql_runner.transfer.hostkeys">mysql_runner.transfer.hostkeys</a>
  &#8226;   <a href="#paramiko.agent">paramiko.agent</a>
  &#8226;   <a href="#paramiko.auth_handler">paramiko.auth_handler</a>
  &#8226;   <a href="#paramiko.buffered_pipe">paramiko.buffered_pipe</a>
@@ -22190,6 +22255,7 @@ imported by:
  &#8226;   <a href="#multiprocessing.synchronize">multiprocessing.synchronize</a>
  &#8226;   <a href="#mysql_runner.db.engines">mysql_runner.db.engines</a>
  &#8226;   <a href="#mysql_runner.transfer.history">mysql_runner.transfer.history</a>
+ &#8226;   <a href="#mysql_runner.transfer.hostkeys">mysql_runner.transfer.hostkeys</a>
  &#8226;   <a href="#mysql_runner.transfer.sftp_client">mysql_runner.transfer.sftp_client</a>
  &#8226;   <a href="#paramiko.agent">paramiko.agent</a>
  &#8226;   <a href="#paramiko.auth_handler">paramiko.auth_handler</a>
@@ -22614,6 +22680,7 @@ imported by:
  &#8226;   <a href="#keyring.core">keyring.core</a>
  &#8226;   <a href="#mysql_runner.transfer.base">mysql_runner.transfer.base</a>
  &#8226;   <a href="#mysql_runner.transfer.removal">mysql_runner.transfer.removal</a>
+ &#8226;   <a href="#mysql_runner.transfer.sftp_pipe">mysql_runner.transfer.sftp_pipe</a>
  &#8226;   <a href="#nacl.bindings.crypto_aead">nacl.bindings.crypto_aead</a>
  &#8226;   <a href="#nacl.bindings.crypto_box">nacl.bindings.crypto_box</a>
  &#8226;   <a href="#nacl.bindings.crypto_generichash">nacl.bindings.crypto_generichash</a>
@@ -22766,6 +22833,7 @@ imported by:
     <a href="#_pyrepl.input">_pyrepl.input</a>
  &#8226;   <a href="#_pyrepl.utils">_pyrepl.utils</a>
  &#8226;   <a href="#encodings.idna">encodings.idna</a>
+ &#8226;   <a href="#mysql_runner.transfer.localnames">mysql_runner.transfer.localnames</a>
  &#8226;   <a href="#re._parser">re._parser</a>
  &#8226;   <a href="#setuptools.unicode_utils">setuptools.unicode_utils</a>
  &#8226;   <a href="#stringprep">stringprep</a>
