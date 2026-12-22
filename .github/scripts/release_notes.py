@@ -21,7 +21,10 @@ def changelog_section(version: str) -> str:
 
 
 def unwrap(text: str) -> str:
-    """Join the CHANGELOG's hard-wrapped lines: GitHub shows each one as a break."""
+    """Join the CHANGELOG's hard-wrapped lines: GitHub shows each one as a break.
+
+    A table keeps its lines: joined together, its rows are no table any more.
+    """
     lines: list[str] = []
     for line in text.splitlines():
         stripped = line.strip()
@@ -29,7 +32,8 @@ def unwrap(text: str) -> str:
             lines
             and lines[-1].strip()
             and stripped
-            and not re.match(r"(-|\*|#+|\d+\.)\s", stripped)
+            and not re.match(r"(-|\*|#+|\d+\.)\s|\|", stripped)
+            and not lines[-1].lstrip().startswith("|")
         )
         if continues:
             lines[-1] = lines[-1].rstrip() + " " + stripped
