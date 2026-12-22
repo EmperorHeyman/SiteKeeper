@@ -7,7 +7,7 @@ file. Static HTML, no build step, nothing server-side.
 site/
   index.html        the home page - English and Czech in one file
   wiki/index.html   the handbook - English and Czech in one file
-  .htaccess         HTTPS, /download/ -> newest installer, cache rules
+  .htaccess         HTTPS, /download/ and /download/mac -> newest version, cache rules
   favicon.ico       the app's icon.ico
   assets/
     fonts.css       Archivo, IBM Plex Sans, IBM Plex Mono (latin + latin-ext)
@@ -58,13 +58,17 @@ and let Sitekeeper deploy its own website.
 
 1. Upload `installer/Sitekeeper-X.Y.Z-Setup.exe` to `/download/` first, so
    the links work the moment the page names it. Old installers stay: their
-   names never change, and `.exe` is cached as immutable.
-2. `.htaccess` - the `/download/` redirect names the newest installer.
+   names never change, and `.exe`, `.dmg` and `.zip` are cached as immutable.
+   When the Mac build on GitHub is done, take its `.dmg` (what the page
+   offers) and `.zip` (what installed Macs update from) off the release
+   (`gh release download X.Y.Z -D release`) and upload both the same way.
+2. `.htaccess` - the `/download/` and `/download/mac` redirects name the
+   newest installer and disk image.
 3. `index.html` - search for the old version number. It is in the hero's meta
-   line, the download box (heading, both buttons' file names, the facts list,
-   the release date in both languages), the FAQ's `Get-FileHash` line and the
+   line, the two download boxes, Windows and Mac (headings, the buttons' file
+   names, the facts lists, the release date in both languages), the FAQ's `Get-FileHash` line and the
    footer. Replace the size, the **SHA-256**
-   (`Get-FileHash installer\Sitekeeper-X.Y.Z-Setup.exe`) and the
+   (`Get-FileHash` on the installer and on the `.dmg`) and the
    "What's new" list, in both languages.
 4. `wiki/index.html` - the version appears in the title block, the badge in
    the top bar, the footer and the `User-Agent:` line of the example

@@ -754,7 +754,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
     Open as many as you like at once, in tabs, two side by side.
   </p>
   <div class="pill-row">
-    <span class="pill">Windows</span>
+    <span class="pill">Windows</span><span class="pill">macOS</span>
     <span class="pill">Python 3.10+</span>
     <span class="pill">MIT licensed</span>
     <span class="pill new">1.18.0 · Faster transfers that hold up</span>
@@ -832,7 +832,7 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
     commitu. Otevřít jich můžete najednou, kolik chcete, v kartách, dvě i vedle sebe.
   </p>
   <div class="pill-row">
-    <span class="pill">Windows</span>
+    <span class="pill">Windows</span><span class="pill">macOS</span>
     <span class="pill">Python 3.10+</span>
     <span class="pill">licence MIT</span>
     <span class="pill new">1.18.0 · Rychlejší přenosy, které něco vydrží</span>
@@ -906,13 +906,31 @@ html:not([lang="cs"]) [data-l="cs"] { display: none !important; }
 <div data-l="en">
   <h2>Installing and first launch</h2>
   <p class="section-note">
-    Windows only, 64-bit. Either run the installer, or run it from source with
-    Python 3.10 or newer.
+    For 64-bit Windows 10 and 11, and for a Mac with Apple Silicon (M1 or newer)
+    and macOS 14.4 or newer. Both are on the <a href="../#download">download
+    page</a>; it also runs from source with Python 3.10 or newer.
   </p>
 
 <pre><code><span class="c"># from source</span>
 python -m pip install -r requirements.txt
 python main.py</code></pre>
+
+  <h3>Opening it on a Mac for the first time</h3>
+  <p>
+    The Mac app is not signed with an Apple developer certificate, so macOS stops
+    it the first time:
+  </p>
+  <ol>
+    <li>Open the disk image and drag <strong>Sitekeeper</strong> into <strong>Applications</strong>.</li>
+    <li>Open Sitekeeper from Applications. macOS says it cannot check it - click <strong>Done</strong>.</li>
+    <li>Open <strong>System Settings ▸ Privacy &amp; Security</strong>, scroll down to Sitekeeper, click <strong>Open Anyway</strong> and confirm.</li>
+  </ol>
+  <p>
+    Or run this once in Terminal instead:
+    <code>xattr -dr com.apple.quarantine /Applications/Sitekeeper.app</code>.
+    The Mac version always uses a master password, and it has no SQL Server
+    console and no import from WinSCP.
+  </p>
 
   <h3>The master password, or no password at all</h3>
   <p>
@@ -971,13 +989,31 @@ python main.py</code></pre>
 <div data-l="cs" lang="cs">
   <h2>Instalace a první spuštění</h2>
   <p class="section-note">
-    Pouze 64bitové Windows. Buď spusťte instalátor, nebo aplikaci spusťte ze
-    zdrojových kódů v Pythonu 3.10 nebo novějším.
+    Pro 64bitové Windows 10 a 11 a pro Mac s Apple Silicon (M1 nebo novější) a
+    macOS 14.4 nebo novějším. Obojí je na <a href="../#download">stránce ke
+    stažení</a>; spustit se dá i ze zdrojových kódů v Pythonu 3.10 nebo novějším.
   </p>
 
 <pre><code><span class="c"># from source</span>
 python -m pip install -r requirements.txt
 python main.py</code></pre>
+
+  <h3>První otevření na Macu</h3>
+  <p>
+    Aplikace pro Mac není podepsaná vývojářským certifikátem Applu, takže ji
+    macOS napoprvé zastaví:
+  </p>
+  <ol>
+    <li>Otevřete obraz disku a přetáhněte <strong>Sitekeeper</strong> do složky <strong>Aplikace</strong>.</li>
+    <li>Otevřete Sitekeeper ze složky Aplikace. Hlášku, že ho macOS nemůže ověřit, zavřete.</li>
+    <li>Otevřete <strong>Nastavení systému ▸ Soukromí a zabezpečení</strong>, sjeďte dolů k Sitekeeperu, klikněte na <strong>Přesto otevřít</strong> a potvrďte.</li>
+  </ol>
+  <p>
+    Nebo místo toho jednou spusťte v Terminálu:
+    <code>xattr -dr com.apple.quarantine /Applications/Sitekeeper.app</code>.
+    Verze pro Mac vždy používá hlavní heslo a nemá konzoli SQL Serveru ani
+    import z WinSCP.
+  </p>
 
   <h3>Hlavní heslo, nebo vůbec žádné heslo</h3>
   <p>

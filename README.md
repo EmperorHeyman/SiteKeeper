@@ -515,8 +515,8 @@ The private key is created once with `make_update_manifest.py keygen` and lives 
 `%USERPROFILE%\.sitekeeper-release\` - never in the repository. **Back it up**: installed
 copies trust only that key, and losing it means every user reinstalling by hand.
 
-To publish a release, upload in this order: the installer to `download/`, then the
-pages, then `latest.json` and `latest.json.sig` from `release\` - last, so no copy is
+To publish a release, upload in this order: the installer and the Mac `.dmg` and `.zip`
+to `download/`, then the pages, then `latest.json` and `latest.json.sig` from `release\` - last, so no copy is
 told about an installer that is not there yet, and exactly as written, since the
 signature covers the bytes.
 

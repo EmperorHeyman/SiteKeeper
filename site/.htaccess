@@ -25,9 +25,10 @@ RewriteRule (^|/)\. - [R=404,L]
 # The repository's notes on this folder are not part of the site.
 RewriteRule ^README\.md$ - [R=404,L]
 
-# /download and /download/ hand out the newest installer - a link that never goes
-# stale. Change the file name here with each release, together with the page.
+# /download and /download/mac hand out the newest version - links that never go
+# stale. Change both file names here with each release, together with the page.
 RewriteRule ^download/?$ https://%{HTTP_HOST}/download/Sitekeeper-1.18.0-Setup.exe [R=302,L]
+RewriteRule ^download/mac/?$ https://%{HTTP_HOST}/download/Sitekeeper-1.18.0-macOS-AppleSilicon.dmg [R=302,L]
 
 # Folders without the trailing slash (/wiki): add it here, on https.
 # Apache's own slash redirect would say http:// - it can't see the TLS proxy -
@@ -39,6 +40,7 @@ RewriteRule ^(.+[^/])$ https://%{HTTP_HOST}/$1/ [R=301,L]
 AddDefaultCharset utf-8
 AddType application/x-msdownload .exe
 AddType application/zip .zip
+AddType application/x-apple-diskimage .dmg
 AddType application/json .json
 AddType text/plain .sig
 AddType font/woff2 .woff2
@@ -50,7 +52,7 @@ AddType text/plain .txt
 
   # Installers have the version in their name - cache them for good, and save
   # them instead of opening them.
-  <FilesMatch "\.exe$">
+  <FilesMatch "\.(exe|dmg|zip)$">
     Header set Cache-Control "public, max-age=31536000, immutable"
     Header set Content-Disposition "attachment"
   </FilesMatch>
